@@ -5,6 +5,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Literal, Protocol
 
+import psycopg
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
@@ -18,6 +19,13 @@ HostStatus = Literal["online", "offline"]
 # packaged agent's default 10s interval_seconds, while still flipping to
 # offline within a demo-able amount of time if an agent is killed.
 STALE_AFTER_SECONDS = 30
+# GET /hosts/{host}/metrics/latest returns the series a host reported in this
+# long before its newest sample: every series an agent is still sending, at
+# any interval up to STALE_AFTER_SECONDS, many times over. A series that
+# stopped longer ago than this (a closed port, an unmounted disk) is left out.
+LATEST_WINDOW_SECONDS = 600
+# Postgres sort memory for the rule evaluator's query (see rule_series()).
+EVALUATION_WORK_MEM = "64MB"
 
 # xmax = 0 is the standard Postgres idiom for "this row was just inserted,
 # not touched by the ON CONFLICT update branch" within the same command --
@@ -36,18 +44,26 @@ ON CONFLICT (name, unit) DO UPDATE SET name = EXCLUDED.name
 RETURNING id, name, unit
 """
 
-_INSERT_VALUE = """
+# The whole batch in one statement, its columns passed as arrays (OPS-06):
+# one round trip and one plan instead of one INSERT per sample, which
+# executemany sent even when pipelined.
+_INSERT_VALUES = """
 INSERT INTO metric_values (host_id, metric_id, ts, value, tags)
-VALUES (%s, %s, to_timestamp(%s), %s, %s)
+SELECT %s, s.metric_id, to_timestamp(s.ts), s.value, s.tags
+FROM unnest(%s::bigint[], %s::float8[], %s::float8[], %s::jsonb[]) AS s(metric_id, ts, value, tags)
 ON CONFLICT DO NOTHING
 """
 
 _HOST_EXISTS = "SELECT 1 FROM hosts WHERE hostname = %s"
 
 # The "key metrics" a fleet overview shows at a glance: each host's overall
-# cpu.usage and memory.used/memory.total, each as a single DISTINCT ON per
-# (host, metric) rather than one query per host. LEFT JOINed onto every
-# host so one with no data yet still appears, with nulls.
+# cpu.usage and memory.used/memory.total. Each is the newest sample of that
+# (host, metric), found by walking the natural-key index (host_id,
+# metric_id, ts) backwards from the newest entry and stopping at the first
+# match, so the cost doesn't grow with history. (The first version sorted
+# every sample of these metrics ever stored, every time the fleet page
+# polled; see docs/ops-06-load-test.md.) metrics is looked up by name in an
+# outer LATERAL so the inner scan has a fixed metric_id to walk.
 #
 # cpu.usage fans out per-core (tagged with "core"); the overall reading is
 # the one lacking that tag specifically -- NOT a requirement of zero tags
@@ -56,15 +72,6 @@ _HOST_EXISTS = "SELECT 1 FROM hosts WHERE hostname = %s"
 # never fan out at all, so any reading for those names is "the" one
 # regardless of its tags.
 _LIST_HOSTS = """
-WITH key_metrics AS (
-    SELECT DISTINCT ON (v.host_id, m.name)
-        v.host_id, m.name, v.value
-    FROM metric_values v
-    JOIN metrics m ON m.id = v.metric_id
-    WHERE (m.name = 'cpu.usage' AND NOT (v.tags ? 'core'))
-       OR m.name IN ('memory.used', 'memory.total')
-    ORDER BY v.host_id, m.name, v.ts DESC
-)
 SELECT
     h.hostname,
     extract(epoch FROM h.first_seen_at),
@@ -73,23 +80,79 @@ SELECT
     mem_used.value,
     mem_total.value
 FROM hosts h
-LEFT JOIN key_metrics cpu ON cpu.host_id = h.id AND cpu.name = 'cpu.usage'
-LEFT JOIN key_metrics mem_used ON mem_used.host_id = h.id AND mem_used.name = 'memory.used'
-LEFT JOIN key_metrics mem_total ON mem_total.host_id = h.id AND mem_total.name = 'memory.total'
+LEFT JOIN LATERAL (
+    SELECT newest.value FROM metrics m
+    CROSS JOIN LATERAL (
+        SELECT v.value, v.ts FROM metric_values v
+        WHERE v.host_id = h.id AND v.metric_id = m.id AND NOT (v.tags ? 'core')
+        ORDER BY v.ts DESC LIMIT 1
+    ) newest
+    WHERE m.name = 'cpu.usage'
+    ORDER BY newest.ts DESC LIMIT 1
+) cpu ON true
+LEFT JOIN LATERAL (
+    SELECT newest.value FROM metrics m
+    CROSS JOIN LATERAL (
+        SELECT v.value, v.ts FROM metric_values v
+        WHERE v.host_id = h.id AND v.metric_id = m.id
+        ORDER BY v.ts DESC LIMIT 1
+    ) newest
+    WHERE m.name = 'memory.used'
+    ORDER BY newest.ts DESC LIMIT 1
+) mem_used ON true
+LEFT JOIN LATERAL (
+    SELECT newest.value FROM metrics m
+    CROSS JOIN LATERAL (
+        SELECT v.value, v.ts FROM metric_values v
+        WHERE v.host_id = h.id AND v.metric_id = m.id
+        ORDER BY v.ts DESC LIMIT 1
+    ) newest
+    WHERE m.name = 'memory.total'
+    ORDER BY newest.ts DESC LIMIT 1
+) mem_total ON true
 ORDER BY h.last_seen_at DESC, h.hostname
 """
 
-# One row per currently-reporting series: DISTINCT ON picks the latest ts
-# within each (metric_id, tags) group, which is why the ORDER BY must lead
-# with those same two columns.
+# The newest value of every series the host is still reporting: every
+# series with a sample in the LATEST_WINDOW_SECONDS before the host's own
+# newest sample (by the agent's clock, so clock skew can't empty it). The
+# host's newest sample comes from one backwards index step per metric
+# (newest), and each metric's recent samples from a range scan of the
+# natural-key index, so the cost is a few minutes of samples however much
+# history the host has. (The first version ran DISTINCT ON over all of it,
+# every 5 seconds the host page polled; see docs/ops-06-load-test.md.)
+# The DISTINCT ON belongs inside the LATERAL: it picks each tag set's newest
+# sample within one metric, and it stops Postgres from flattening the
+# subquery into a plain join, which it plans as one scan over every sample
+# of the host instead of one index range scan per metric.
 _LATEST_QUERY = """
-SELECT DISTINCT ON (v.metric_id, v.tags)
-    m.name, m.unit, v.tags, v.value, extract(epoch FROM v.ts)
-FROM metric_values v
-JOIN hosts h ON h.id = v.host_id
-JOIN metrics m ON m.id = v.metric_id
-WHERE h.hostname = %s
-ORDER BY v.metric_id, v.tags, v.ts DESC
+WITH host AS (
+    SELECT id FROM hosts WHERE hostname = %(host)s
+),
+newest AS (
+    SELECT m.id AS metric_id, n.ts
+    FROM host
+    CROSS JOIN metrics m
+    CROSS JOIN LATERAL (
+        SELECT v.ts FROM metric_values v
+        WHERE v.host_id = host.id AND v.metric_id = m.id
+        ORDER BY v.ts DESC LIMIT 1
+    ) n
+),
+bound AS (
+    SELECT max(ts) - %(window)s * interval '1 second' AS since FROM newest
+)
+SELECT m.name, m.unit, r.tags, r.value, extract(epoch FROM r.ts)
+FROM host
+CROSS JOIN bound
+CROSS JOIN newest
+CROSS JOIN LATERAL (
+    SELECT DISTINCT ON (v.tags) v.tags, v.value, v.ts FROM metric_values v
+    WHERE v.host_id = host.id AND v.metric_id = newest.metric_id AND v.ts >= bound.since
+    ORDER BY v.tags, v.ts DESC
+) r
+JOIN metrics m ON m.id = newest.metric_id
+ORDER BY newest.metric_id, r.tags
 """
 
 _HISTORY_QUERY = """
@@ -111,37 +174,67 @@ ORDER BY m.unit, v.tags, v.ts
 # contained in the series' tags and none of its null-valued keys are present
 # at all (see migrations/003_alert_rules.sql).
 #
-# The inner ts filter only bounds the scan: since a kept series' latest
-# sample is >= since, none of its window starts earlier than that bound.
+# One row per (rule, series), its samples as two arrays in time order: the
+# rows a large fleet's windows add up to (294,000 samples for 500 hosts and
+# this project's test rule set) cost more to send and turn into Python
+# objects, tags and all, than to find; as arrays, tags are decoded once per
+# series (OPS-06). The scan's ts filter only bounds the scan: since a kept
+# series' latest sample is >= since, none of its window starts earlier than
+# that bound. Each series is then trimmed to its own window, from
+# window_start, in rule_series().
+# The scan itself is one range scan of metric_values_metric_ts_idx per rule
+# (migration 006), made explicit with a LATERAL subquery; OFFSET 0 keeps
+# Postgres from flattening it into a plain join, which it is free to plan as
+# a scan of the whole table, and did. Each rule's tag filter is split once,
+# in the MATERIALIZED rules CTE, into the tags a series must have and the
+# keys it must not; written inline, Postgres rebuilt the key list for every
+# sample it read (OPS-06).
 _RULE_SERIES_QUERY = """
-WITH matched AS (
-    SELECT
-        r.id AS rule_id, r.name AS rule_name, r.metric_name, r.operator, r.threshold,
-        r.duration_seconds, r.kind, r.baseline_seconds,
-        r.duration_seconds + coalesce(r.baseline_seconds, 0) AS reach_seconds,
-        v.host_id, v.metric_id, v.tags, v.ts, v.value,
-        max(v.ts) OVER (PARTITION BY r.id, v.host_id, v.metric_id, v.tags) AS latest_ts
+WITH rules AS MATERIALIZED (
+    SELECT r.*,
+           jsonb_strip_nulls(r.tag_filter) AS required_tags,
+           ARRAY(SELECT key FROM jsonb_each(r.tag_filter) WHERE value = 'null'::jsonb) AS absent_keys
     FROM alert_rules r
-    JOIN metrics m ON m.name = r.metric_name
-    JOIN metric_values v ON v.metric_id = m.id
     WHERE r.enabled
-      AND (r.host_id IS NULL OR r.host_id = v.host_id)
-      AND v.ts >= to_timestamp(%(since)s)
-          - (r.duration_seconds + coalesce(r.baseline_seconds, 0) + %(padding)s) * interval '1 second'
-      AND v.tags @> jsonb_strip_nulls(r.tag_filter)
-      AND NOT (v.tags ?| ARRAY(
-          SELECT key FROM jsonb_each(r.tag_filter) WHERE value = 'null'::jsonb
-      ))
+),
+matched AS (
+    SELECT
+        r.id AS rule_id,
+        r.duration_seconds + coalesce(r.baseline_seconds, 0) AS reach_seconds,
+        v.host_id, v.metric_id, v.tags, v.ts, v.value
+    FROM rules r
+    JOIN metrics m ON m.name = r.metric_name
+    CROSS JOIN LATERAL (
+        SELECT v.host_id, v.metric_id, v.tags, v.ts, v.value
+        FROM metric_values v
+        WHERE v.metric_id = m.id
+          AND v.ts >= to_timestamp(%(since)s)
+              - (r.duration_seconds + coalesce(r.baseline_seconds, 0) + %(padding)s) * interval '1 second'
+          AND (r.host_id IS NULL OR r.host_id = v.host_id)
+          AND v.tags @> r.required_tags
+          AND NOT (v.tags ?| r.absent_keys)
+        OFFSET 0
+    ) v
+),
+series AS (
+    SELECT
+        rule_id, reach_seconds, host_id, metric_id, tags,
+        extract(epoch FROM max(ts))::float8 AS latest,
+        array_agg(extract(epoch FROM ts)::float8 ORDER BY ts) AS timestamps,
+        array_agg(value ORDER BY ts) AS values
+    FROM matched
+    GROUP BY rule_id, reach_seconds, host_id, metric_id, tags
+    HAVING max(ts) >= to_timestamp(%(since)s)
 )
 SELECT
-    x.rule_id, x.rule_name, x.metric_name, x.operator, x.threshold, x.duration_seconds,
-    x.kind, x.baseline_seconds, x.host_id, h.hostname, m.unit, x.tags, extract(epoch FROM x.ts), x.value
-FROM matched x
-JOIN hosts h ON h.id = x.host_id
-JOIN metrics m ON m.id = x.metric_id
-WHERE x.latest_ts >= to_timestamp(%(since)s)
-  AND x.ts >= x.latest_ts - (x.reach_seconds + %(padding)s) * interval '1 second'
-ORDER BY x.rule_id, x.host_id, x.metric_id, x.tags, x.ts
+    r.id, r.name, r.metric_name, r.operator, r.threshold, r.duration_seconds,
+    r.kind, r.baseline_seconds, s.host_id, h.hostname, m.unit, s.tags,
+    s.latest - (s.reach_seconds + %(padding)s) AS window_start, s.timestamps, s.values
+FROM series s
+JOIN rules r ON r.id = s.rule_id
+JOIN hosts h ON h.id = s.host_id
+JOIN metrics m ON m.id = s.metric_id
+ORDER BY r.id, s.host_id, s.metric_id, s.tags
 """
 
 _ALERT_SELECT = """
@@ -455,6 +548,15 @@ class AlertStore(Protocol):
         alerts' new ids filled in."""
 
 
+def _configure_connection(conn: psycopg.Connection) -> None:
+    # Postgres JIT-compiles a query whose estimated cost is high, as the rule
+    # evaluator's and long history queries' are. For queries that finish in
+    # well under a second and run every few seconds, compiling costs more
+    # than it saves: about 150 ms of every evaluation pass (OPS-06).
+    conn.execute("SET jit = off")
+    conn.commit()
+
+
 class PostgresMetricStore:
     def __init__(
         self,
@@ -464,7 +566,8 @@ class PostgresMetricStore:
         connect_timeout: float = 5.0,
     ) -> None:
         self._pool = ConnectionPool(
-            url, min_size=min_size, max_size=max_size, timeout=connect_timeout, open=False
+            url, min_size=min_size, max_size=max_size, timeout=connect_timeout, open=False,
+            configure=_configure_connection,
         )
 
     def open(self) -> None:
@@ -486,17 +589,16 @@ class PostgresMetricStore:
 
             # host_id already identifies the host, so the agent's redundant
             # "host" tag is not stored on every row.
-            rows = [
+            cur.execute(
+                _INSERT_VALUES,
                 (
                     host_id,
-                    metric_ids[(m.name, m.unit)],
-                    m.timestamp,
-                    m.value,
-                    Jsonb({k: v for k, v in m.tags.items() if k != "host"}),
-                )
-                for m in batch.metrics
-            ]
-            cur.executemany(_INSERT_VALUE, rows)
+                    [metric_ids[(m.name, m.unit)] for m in batch.metrics],
+                    [m.timestamp for m in batch.metrics],
+                    [m.value for m in batch.metrics],
+                    [Jsonb({k: v for k, v in m.tags.items() if k != "host"}) for m in batch.metrics],
+                ),
+            )
             return WriteResult(stored=cur.rowcount, new_host=is_new_host)
 
     def host_exists(self, host: str) -> bool:
@@ -527,7 +629,7 @@ class PostgresMetricStore:
 
     def get_latest(self, host: str) -> list[LatestMetric]:
         with self._pool.connection() as conn:
-            rows = conn.execute(_LATEST_QUERY, (host,)).fetchall()
+            rows = conn.execute(_LATEST_QUERY, {"host": host, "window": LATEST_WINDOW_SECONDS}).fetchall()
         return [
             LatestMetric(name=name, unit=unit, tags=tags, value=value, timestamp=float(ts))
             for name, unit, tags, value, ts in rows
@@ -549,36 +651,37 @@ class PostgresMetricStore:
 
     def rule_series(self, since: float, padding: float) -> list[RuleSeries]:
         with self._pool.connection() as conn:
+            # Grouping a large fleet's windows sorts hundreds of thousands of
+            # rows; with the default 4 MB that sort spilled to disk and took
+            # half the evaluation pass (OPS-06). Only for this transaction.
+            conn.execute(f"SET LOCAL work_mem = '{EVALUATION_WORK_MEM}'")
             rows = conn.execute(_RULE_SERIES_QUERY, {"since": since, "padding": padding}).fetchall()
 
-        # Rows arrive grouped by series (the ORDER BY), so a new series starts
-        # whenever the key changes.
-        result: list[RuleSeries] = []
-        for (
-            rule_id, rule_name, metric_name, op, threshold, duration, kind, baseline, host_id, hostname, unit, tags,
-            ts, value,
-        ) in rows:
-            current = result[-1] if result else None
-            if current is None or (current.rule_id, current.hostname, current.unit, current.tags) != (
-                rule_id, hostname, unit, tags
-            ):
-                current = RuleSeries(
-                    rule_id=rule_id,
-                    rule_name=rule_name,
-                    metric_name=metric_name,
-                    operator=op,
-                    threshold=threshold,
-                    duration_seconds=duration,
-                    host_id=host_id,
-                    hostname=hostname,
-                    unit=unit,
-                    tags=tags,
-                    kind=kind,
-                    baseline_seconds=baseline,
-                )
-                result.append(current)
-            current.points.append(HistoryPoint(timestamp=float(ts), value=value))
-        return result
+        return [
+            RuleSeries(
+                rule_id=rule_id,
+                rule_name=rule_name,
+                metric_name=metric_name,
+                operator=op,
+                threshold=threshold,
+                duration_seconds=duration,
+                host_id=host_id,
+                hostname=hostname,
+                unit=unit,
+                tags=tags,
+                kind=kind,
+                baseline_seconds=baseline,
+                points=[
+                    HistoryPoint(timestamp=ts, value=value)
+                    for ts, value in zip(timestamps, values)
+                    if ts >= window_start
+                ],
+            )
+            for (
+                rule_id, rule_name, metric_name, op, threshold, duration, kind, baseline, host_id, hostname, unit,
+                tags, window_start, timestamps, values,
+            ) in rows
+        ]
 
     def list_rules(self) -> list[AlertRule]:
         with self._pool.connection() as conn:

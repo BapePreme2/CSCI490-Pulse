@@ -118,8 +118,9 @@ sequenceDiagram
    and retries with exponential backoff from 1s up to 60s. A `400`/`413`/
    `422` drops the batch, since resending it can never succeed and would
    block everything behind it. If the API stays down long enough to fill
-   the buffer (5,000 metrics by default), the oldest metrics are dropped so
-   the agent's memory stays bounded.
+   the buffer (100 collection cycles by default, about 16 minutes), the
+   oldest cycle is dropped for each new one so the agent's memory stays
+   bounded.
 4. **Authenticate.** Middleware checks the `Authorization: Bearer` key
    against `PULSE_API_KEYS` before the body is even read, in constant time,
    and rejects every request if no keys are configured.
@@ -273,7 +274,9 @@ space.)
 - **`metric_values` is the time series.** One row per sample. Its unique
   index on `(host_id, metric_id, ts, tags)` is both the index every
   host + metric + time-range query uses and the guard that makes resends
-  harmless. There is no surrogate key.
+  harmless. There is no surrogate key. A second index, on `(metric_id, ts)`,
+  serves the rule evaluator, which reads one metric's recent samples across
+  every host.
 - **Tags are JSONB.** A metric fans out into series by its tags (`core`,
   `mount`, `device`, `interface`, `window`, `port`, ...), so a new kind of
   series needs no schema change. The `host` tag is dropped before storing,
@@ -334,8 +337,11 @@ logic stay simple: resend anything not confirmed.
 hosts, rules, and alerts, with JSONB for tags and transactions that cover a
 whole batch or a whole evaluation cycle. A dedicated time-series database
 (TimescaleDB, InfluxDB) would compress and downsample better at large
-scale, but at this project's scale the composite index answers every query
-the dashboard and evaluator make. OPS-06 load-tests that claim.
+scale. At this project's scale two indexes answer every query the dashboard
+and evaluator make, in time that doesn't grow with history: the OPS-06 load
+test ([results](ops-06-load-test.md)) measured one API process keeping up
+with 1,500 hosts and the dashboard's polled queries at 2 to 12 ms over 15.5
+million samples. Storage is where it costs: about 270 MB per host per day.
 
 **Sustained duration from sample timestamps.** "CPU > 80% for 5 minutes" is
 measured with the samples' own timestamps in the stored history, not by
@@ -393,8 +399,15 @@ rather than as a separate service, which keeps deployment to a single
   semester. Anyone who can reach port 8000 can read every metric and edit
   every rule.
 - **No retention or downsampling.** `metric_values` grows by every sample
-  forever. The run-book has the manual query to prune old data; an
-  automatic retention job would come before any long-running deployment.
+  forever: about 270 MB per host per day at 90 series every 10 seconds.
+  The run-book has the manual query to prune old data; an automatic
+  retention job would come before any long-running deployment. Long chart
+  ranges also send every sample (4.3 MB for 24 hours of one host's CPU).
+- **Capacity.** One API process keeps up with about 1,500 hosts reporting
+  every 10 seconds, limited by its own Python CPU, and a rule-evaluation
+  pass over 500 hosts takes 1.9 s with the load test's rule set
+  ([OPS-06](ops-06-load-test.md)). Beyond that the API needs more
+  processes, which first needs the evaluator moved into its own.
 - **No alert for a host that goes silent while healthy.** A dead host shows
   offline on the dashboard, and any alert that was already firing on it
   resolves as not evaluated, but a host that dies with nothing firing sends

@@ -1,5 +1,6 @@
 import logging
 import threading
+import time
 from dataclasses import replace
 
 import psycopg
@@ -209,6 +210,38 @@ def test_loop_survives_errors_and_keeps_evaluating(caplog):
     messages = [r.getMessage() for r in caplog.records]
     assert any("database unavailable" in m for m in messages)
     assert any(m == "Alert evaluation failed" for m in messages)
+
+
+def test_a_cycle_slower_than_the_interval_is_logged(caplog):
+    handled = threading.Event()
+
+    def slow_handler(*_):
+        time.sleep(0.05)
+        handled.set()
+
+    evaluator = RuleEvaluator(FakeAlertStore(), slow_handler, interval=0.01)
+    evaluator.start()
+    try:
+        assert handled.wait(5)
+        deadline = time.monotonic() + 5
+        while not any("longer than its 0.01s interval" in r.getMessage() for r in caplog.records):
+            assert time.monotonic() < deadline, "no slow-cycle warning"
+            time.sleep(0.01)
+    finally:
+        evaluator.stop()
+
+
+def test_a_cycle_within_the_interval_is_not_logged(caplog):
+    store = FakeAlertStore()
+    evaluator = RuleEvaluator(store, lambda *_: None, interval=0.2)
+    evaluator.start()
+    try:
+        assert store.called.wait(5)
+        time.sleep(0.1)
+    finally:
+        evaluator.stop()
+
+    assert not any("longer than" in r.getMessage() for r in caplog.records)
 
 
 def test_stop_ends_the_thread_without_waiting_out_the_interval():

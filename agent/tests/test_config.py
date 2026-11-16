@@ -64,6 +64,16 @@ def test_request_timeout_is_configurable_and_must_be_positive(tmp_path):
         load_config(config_file)
 
 
+def test_buffer_max_batches_is_configurable_and_must_be_at_least_one(tmp_path):
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text("endpoint: https://e.com\napi_key: k\nbuffer_max_batches: 360\n")
+    assert load_config(config_file).buffer_max_batches == 360
+
+    config_file.write_text("endpoint: https://e.com\napi_key: k\nbuffer_max_batches: 0\n")
+    with pytest.raises(ConfigError, match="buffer_max_batches"):
+        load_config(config_file)
+
+
 def test_defaults_are_applied(tmp_path):
     config_file = tmp_path / "config.yaml"
     config_file.write_text("endpoint: https://example.com\napi_key: secret\n")

@@ -31,6 +31,16 @@ def test_migrations_create_the_hosts_last_seen_index(scratch_db_url):
     assert "hosts_last_seen_at_idx" in indexes
 
 
+def test_migrations_create_the_metric_time_index_the_evaluator_scans(scratch_db_url):
+    apply_migrations(scratch_db_url)
+
+    with psycopg.connect(scratch_db_url) as conn:
+        (definition,) = conn.execute(
+            "SELECT indexdef FROM pg_indexes WHERE indexname = 'metric_values_metric_ts_idx'"
+        ).fetchone()
+    assert "(metric_id, ts)" in definition
+
+
 def test_migrations_are_idempotent(scratch_db_url):
     apply_migrations(scratch_db_url)
 

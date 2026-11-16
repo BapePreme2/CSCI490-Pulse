@@ -206,6 +206,7 @@ class RuleEvaluator:
 
     def _run(self) -> None:
         while not self._stop.is_set():
+            started = time.monotonic()
             try:
                 self.evaluate_once()
             except (psycopg.OperationalError, PoolTimeout) as exc:
@@ -215,6 +216,14 @@ class RuleEvaluator:
                 logger.warning("Alert evaluation skipped, database unavailable: %s", exc)
             except Exception:
                 logger.exception("Alert evaluation failed")
+            elapsed = time.monotonic() - started
+            if elapsed > self._interval:
+                # The wait below still runs in full, so rules are now checked
+                # every elapsed + interval seconds, not every interval.
+                logger.warning(
+                    "Alert evaluation took %.1fs, longer than its %gs interval; rules are being checked less often",
+                    elapsed, self._interval,
+                )
             self._stop.wait(self._interval)
 
 

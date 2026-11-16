@@ -271,7 +271,7 @@ machine) and `--port` (default `8000`). Run exactly **one** API process:
 | `hostname` | the machine's hostname | The name the host appears under. |
 | `environment` | none | Optional label added to every metric, e.g. `production`. |
 | `tags` | `{}` | Other labels added to every metric. May not contain `host` or `environment`. |
-| `buffer_max_batches` | `100` | Batches kept in memory while the API is unreachable, before the oldest are dropped. |
+| `buffer_max_batches` | `100` | Collection cycles kept in memory while the API is unreachable, before the oldest is dropped for each new one. 100 is about 16 minutes at a 10s interval. |
 | `request_timeout_seconds` | `10` | How long to wait for the API before counting a send as failed. |
 | `sensitive_ports` | built-in list | Ports flagged as exposed when reachable from other machines (SSH, RDP, databases, ...). `[]` turns the check off. |
 
@@ -291,6 +291,7 @@ would be sent instead of sending it), and `--log-level` (default `INFO`).
 | `scripts/demo.sh` | `--no-fleet` skips the containers; `PULSE_DEMO_HOSTS` sets how many (default 3); `PULSE_SLACK_WEBHOOK_URL` also posts alerts to a real Slack channel. |
 | `scripts/test-fleet.sh` | `PULSE_API_KEY` (required for `up`), `PULSE_FLEET_ENDPOINT` (default `http://host.docker.internal:8000/metrics`), `PULSE_FLEET_INTERVAL` (default 10). |
 | `scripts/smoke-test.sh` | `--timeout SECONDS` per step (default 30), `--agent PATH` to test a different `pulse-agent`. Ignores every `PULSE_*` setting in your shell. |
+| `scripts/load-test.sh` | `--history-hosts`, `--history-hours`, `--hosts 100,250,...`, `--interval`, `--step-seconds`, `--skip-ingest`, `--keep`. See [Load test](../ingest/README.md#load-test-ops-06). |
 | `scripts/dev-db.sh` | `up`, `down`, `status`, `psql`, `reset`. |
 
 ## Running the tests

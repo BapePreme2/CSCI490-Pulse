@@ -3,7 +3,7 @@ import pytest
 
 from pulse_ingest.migrate import apply_migrations
 from pulse_ingest.schemas import MetricBatch
-from pulse_ingest.store import STALE_AFTER_SECONDS, PostgresMetricStore
+from pulse_ingest.store import LATEST_WINDOW_SECONDS, STALE_AFTER_SECONDS, PostgresMetricStore
 
 pytestmark = pytest.mark.integration
 
@@ -30,6 +30,11 @@ def metric(name="cpu.usage", unit="percent", value=1.0, ts=TS, **tags):
 
 def batch_dict(host, *metrics):
     return MetricBatch(host=host, metrics=list(metrics))
+
+
+def test_store_connections_have_jit_off(store):
+    with store._pool.connection() as conn:
+        assert conn.execute("SHOW jit").fetchone()[0] == "off"
 
 
 def test_host_exists_is_false_before_any_data(store):
@@ -193,6 +198,21 @@ def test_list_hosts_key_metrics_use_the_latest_sample(store):
     assert host.cpu_usage == 20.0
 
 
+def test_list_hosts_finds_the_overall_cpu_reading_behind_newer_per_core_ones(store):
+    # The fleet query walks back from the newest cpu.usage sample until it
+    # finds one without a core tag, so per-core samples stored after the
+    # overall one must be skipped over, not returned or treated as "none".
+    store.write_batch(batch_dict("web-1", metric(name="cpu.usage", value=42.0, ts=TS)))
+    store.write_batch(batch_dict(
+        "web-1",
+        *[metric(name="cpu.usage", core=str(c), value=99.0, ts=TS + 10 + c) for c in range(8)],
+    ))
+
+    (host,) = store.list_hosts()
+
+    assert host.cpu_usage == 42.0
+
+
 def test_list_hosts_key_metrics_are_independent_per_host(store):
     store.write_batch(batch_dict("web-1", metric(name="cpu.usage", value=10.0)))
     store.write_batch(batch_dict("web-2", metric(name="cpu.usage", value=90.0)))
@@ -237,6 +257,30 @@ def test_get_latest_picks_the_newest_sample_per_series(store):
 
     assert latest.value == 20.0
     assert latest.timestamp == pytest.approx(TS + 10)
+
+
+def test_get_latest_leaves_out_series_that_stopped_before_the_window(store):
+    newest = TS + LATEST_WINDOW_SECONDS + 100
+    store.write_batch(batch_dict(
+        "web-1",
+        metric(name="network.listening_port", unit="bool", port="8080", ts=TS),        # closed long ago
+        metric(name="network.listening_port", unit="bool", port="22", ts=newest - 60),  # still open
+        metric(name="cpu.usage", ts=newest),
+    ))
+
+    ports = {m.tags["port"] for m in store.get_latest("web-1") if m.name == "network.listening_port"}
+
+    assert ports == {"22"}
+
+
+def test_get_latest_window_is_relative_to_the_hosts_newest_sample_not_now(store):
+    # TS is years before "now": a host that went offline long ago still shows
+    # the values it last reported.
+    store.write_batch(batch_dict("web-1", metric(value=7.0, ts=TS)))
+
+    (latest,) = store.get_latest("web-1")
+
+    assert latest.value == 7.0
 
 
 def test_get_latest_is_empty_for_a_host_with_no_samples(store):

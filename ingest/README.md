@@ -145,13 +145,16 @@ trusted internal client reading its own database, not an agent.
   comfortably covers the packaged agent's default 10s `interval_seconds`
   while still flipping to offline within a demo-able amount of time if an
   agent is killed.
-- Two "key metrics" computed in a single query (not one per host): the
-  overall `cpu.usage` (the reading with no `core` tag -- not a requirement
-  of zero tags altogether, since an agent's other configured tags, e.g.
-  `environment`, land on every metric it reports) and a `memory_percent`
-  derived from `memory.used`/`memory.total` (which never fan out, so any
-  reading counts regardless of its tags). Either is `null` if that host has
-  no such data yet.
+- Two "key metrics": the overall `cpu.usage` (the reading with no `core`
+  tag -- not a requirement of zero tags altogether, since an agent's other
+  configured tags, e.g. `environment`, land on every metric it reports) and
+  a `memory_percent` derived from `memory.used`/`memory.total` (which never
+  fan out, so any reading counts regardless of its tags). Either is `null`
+  if that host has no such data yet. Each is that host's newest matching
+  sample, found by walking the natural-key index backwards from its newest
+  entry, so the query costs the same with a day of history as with a year
+  (OPS-06: the first version sorted every sample of these metrics ever
+  stored, 683 ms on every fleet-page poll with 15.5 million samples).
 
 ```json
 {
@@ -182,7 +185,15 @@ query, so the two can't drift out of sync the way the bug above could have
 recurred if duplicated.
 
 **`GET /hosts/{host}/metrics/latest`** -- the most recent value of every
-series (metric + tags) the host has reported.
+series (metric + tags) the host is still reporting: every series with a
+sample in the 10 minutes (`LATEST_WINDOW_SECONDS`) before the host's own
+newest sample. A series that stopped longer ago than that, like a port
+that closed or a disk that was unmounted, is left out. The window is
+measured from the host's newest sample, not from now, so a host that went
+offline still shows the values it last reported, and an agent with a wrong
+clock still shows up. (OPS-06: without the window, the query looked at
+every sample the host had ever sent, 1.45 s per host-page poll with a
+day's history.)
 
 ```bash
 curl http://127.0.0.1:8000/hosts/web-1/metrics/latest
@@ -234,8 +245,11 @@ transaction, so it is stored completely or not at all:
    later powers offline-host detection).
 2. Upsert the batch's distinct `(name, unit)` pairs into `metrics`, in sorted
    order so concurrent batches can't deadlock on shared rows.
-3. Insert all samples with `ON CONFLICT DO NOTHING`, using the unique sample
-   key from the schema. This makes agent retries idempotent.
+3. Insert all samples in one statement, their columns passed as arrays
+   (`INSERT ... SELECT FROM unnest(...)`), with `ON CONFLICT DO NOTHING`
+   on the unique sample key from the schema. That makes agent retries
+   idempotent, and one statement per batch replaced one per sample
+   (OPS-06).
 
 The agent already tags every metric with `host`; since `host_id` identifies
 it, that tag is dropped before storing. Connections come from a pool
@@ -279,6 +293,13 @@ time range) and a dedupe guard, so a batch the agent retries after a lost
 response can be written with `ON CONFLICT DO NOTHING` without duplicating
 data. That index already leads with `host_id`, so per-host sample queries
 scale fine as hosts are added without any extra index.
+
+`migrations/006_index_metric_values_metric_ts.sql` (OPS-06) adds
+`metric_values_metric_ts_idx` on `(metric_id, ts)`: the rule evaluator's
+access pattern, one metric's recent samples across every host. The
+natural-key index leads with `host_id`, so it can't serve a fleet-wide rule,
+and without this index the evaluator read all of `metric_values` every 10
+seconds (3.2 s with 15.5 million samples, growing with every sample stored).
 
 `migrations/002_index_hosts_last_seen.sql` adds `hosts_last_seen_at_idx`
 on `hosts (last_seen_at DESC)`, the one genuinely new access pattern
@@ -403,6 +424,14 @@ Operational notes:
   transition would be logged and notified twice.
 - Shutdown interrupts the wait between cycles, so stopping the API doesn't
   hang for up to a full interval.
+- A cycle that takes longer than the interval logs
+  `Alert evaluation took 12.3s, longer than its 10s interval; rules are
+  being checked less often`. The next cycle still waits a full interval
+  after it, so rules are then checked every cycle-time-plus-interval. See
+  `docs/ops-06-load-test.md` for what drives the cycle time.
+- The store's connections run with Postgres's JIT compiler off. It
+  compiled the evaluator's query every cycle, about 150 ms each time, for
+  no speedup.
 
 To try it, create a rule on the dashboard's **Alert rules** page (or with
 `POST /rules`, below) and watch the API log and the `alerts` table.
@@ -945,6 +974,26 @@ scratch database is dropped afterwards even when a check fails.
 it as part of the test suite, including that a failure names the check,
 prints the logs, and still cleans up.
 
+## Load test (OPS-06)
+
+How many hosts one API process and Postgres keep up with, and which queries
+slow down as history piles up:
+
+```bash
+scripts/load-test.sh                  # a quick run, about three minutes
+scripts/load-test.sh --history-hosts 20 --history-hours 24 --hosts 100,250,500,1000,2000,4000
+```
+
+`pulse_ingest/loadtest.py` seeds a scratch database with history (90
+series per host every 10 seconds, inserted in time order the way live
+ingestion writes it), starts the real API, times every endpoint the
+dashboard polls and one rule-evaluation pass against that history, then
+ramps up simulated agents POSTing real batches through the API until it
+stops keeping up. The results, what they found, and what changed because
+of them are in [`docs/ops-06-load-test.md`](../docs/ops-06-load-test.md).
+`--skip-ingest` stops after the queries, and `--keep` keeps the database
+for a closer look.
+
 ## Migrations
 
 `python -m pulse_ingest.migrate` applies each un-applied `migrations/*.sql`
@@ -1010,3 +1059,9 @@ half-applied. To add one, create the next numbered file, e.g.
 | ANOM-01 rolling mean / std-dev baseline per series | `pulse_ingest/anomaly.py` (`rolling_baseline`), `pulse_ingest/app.py` (`GET /hosts/{host}/metrics/{name}/baseline`, `_time_range`), `tests/test_anomaly.py`, `tests/test_dashboard_endpoints.py`, `tests/fakes.py` |
 | ANOM-02 anomaly rule type | `migrations/005_anomaly_rules.sql`, `pulse_ingest/schemas.py` (`kind`, `baseline_seconds`), `pulse_ingest/anomaly.py` (`baseline`, `spread`, `deviation`), `pulse_ingest/alerts.py` (`_evaluate`, `Evaluation.against`, `plan_transitions`), `pulse_ingest/store.py`, `pulse_ingest/notify.py` (`_condition`, `_baseline_details`), `pulse_ingest/app.py`, `tests/test_alerts.py`, `tests/test_anomaly.py`, `tests/test_schemas.py`, `tests/test_migrate.py`, `tests/test_alert_queries.py`, `tests/test_alert_store.py`, `tests/test_rule_store.py`, `tests/test_rule_endpoints.py`, `tests/test_notify.py`; UI in `dashboard/` |
 | DASH-10 anomaly markers (API side) | `pulse_ingest/anomaly.py` (`find_anomalies`, `Anomaly`, `DEFAULT_SIGMA`), `pulse_ingest/app.py` (`GET /hosts/{host}/metrics/{name}/anomalies`, `_baselines`, `_anomaly_dict`), `tests/test_anomaly.py`, `tests/test_dashboard_endpoints.py`; UI in `dashboard/` |
+
+## Task mapping (Week 12)
+
+| Task | File(s) |
+| --- | --- |
+| OPS-06 load test and tuning | `pulse_ingest/loadtest.py`, `scripts/load-test.sh`, `migrations/006_index_metric_values_metric_ts.sql`, `pulse_ingest/store.py` (`_INSERT_VALUES`, `_LIST_HOSTS`, `_LATEST_QUERY`, `LATEST_WINDOW_SECONDS`, `_configure_connection`), `pulse_ingest/alerts.py` (slow-cycle warning), `tests/test_queries.py`, `tests/test_migrate.py`, `tests/test_alerts.py`; results in `docs/ops-06-load-test.md`; the agent's buffer change is in `agent/` |

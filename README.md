@@ -68,6 +68,7 @@ sets those up. `--no-fleet` skips the containers.
 | [ingest/README.md](ingest/README.md) | The API in detail: every endpoint, the schema, rule evaluation, alerts, anomaly detection, notifications |
 | [dashboard/README.md](dashboard/README.md) | The dashboard's structure and pages |
 | [docs/ops-03-stability-run.md](docs/ops-03-stability-run.md) | Running the MVP against a four-host test fleet with injected faults: what broke and how it was fixed |
+| [docs/ops-06-load-test.md](docs/ops-06-load-test.md) | Load-testing the API with up to 2,000 simulated hosts and 20 million stored samples: what slowed down, what changed, and what limits it now |
 
 ## Layout
 
@@ -77,7 +78,8 @@ sets those up. `--no-fleet` skips the containers.
 - `ingest/` — ingestion API, Postgres storage layer, rule evaluator, and
   notifications (Python, FastAPI).
 - `dashboard/` — fleet and single-host dashboard (React, TypeScript).
-- `docs/` — architecture, setup, run-book, and the OPS-03 stability run.
+- `docs/` — architecture, setup, run-book, the OPS-03 stability run, and
+  the OPS-06 load test.
 - `scripts/dev-db.sh` — starts/stops the local development Postgres (Docker).
 - `scripts/demo.sh` — the whole MVP in one terminal (above).
 - `scripts/test-fleet.sh` — starts a fleet of agents in Docker containers,
@@ -86,6 +88,10 @@ sets those up. `--no-fleet` skips the containers.
 - `scripts/smoke-test.sh` — end-to-end check of the whole pipeline (agent →
   API → alert → email + Slack) against a throwaway database; prints one line
   per check.
+- `scripts/load-test.sh` — seeds a scratch database with history, times the
+  dashboard's queries and the rule evaluator against it, and ramps up
+  simulated agents until the API stops keeping up
+  ([results](docs/ops-06-load-test.md)).
 
 Each subdirectory is its own project with its own dependencies.
 
@@ -129,3 +135,9 @@ writing it, ending with all three test suites and the smoke test passing.
 The run-book was checked against that same live stack: the health checks,
 removing a host, backup and restore, pruning, a Postgres outage, the
 clock-skew case, and each error message it quotes.
+
+## Task mapping (Week 12)
+
+| Task | File(s) |
+| --- | --- |
+| OPS-06 load test and tuning for fleet-scale writes | `scripts/load-test.sh`, `ingest/pulse_ingest/loadtest.py`, `docs/ops-06-load-test.md` (results); the fixes are mapped in `ingest/README.md` and `agent/README.md` |

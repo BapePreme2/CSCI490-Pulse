@@ -45,6 +45,10 @@ class AgentConfig:
         if timeout <= 0:
             raise ConfigError("request_timeout_seconds must be greater than 0")
 
+        buffer_max_batches = int(data.get("buffer_max_batches", 100))
+        if buffer_max_batches < 1:
+            raise ConfigError("buffer_max_batches must be at least 1")
+
         environment = data.get("environment")
         if environment is not None:
             environment = str(environment)
@@ -56,7 +60,7 @@ class AgentConfig:
             hostname=data.get("hostname") or socket.gethostname(),
             environment=environment,
             tags=_validate_tags(data.get("tags") or {}),
-            buffer_max_batches=int(data.get("buffer_max_batches", 100)),
+            buffer_max_batches=buffer_max_batches,
             request_timeout_seconds=timeout,
             sensitive_ports=_validate_ports(data.get("sensitive_ports", DEFAULT_SENSITIVE_PORTS)),
         )

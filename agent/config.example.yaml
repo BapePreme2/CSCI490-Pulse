@@ -21,8 +21,9 @@ environment: dev
 # "environment" -- those are set automatically from the fields above.
 tags: {}
 
-# How many batches worth of metrics to retain in memory while retrying a
-# failed send, before the oldest metrics start getting dropped.
+# How many collection cycles of metrics to keep in memory while the API is
+# unreachable, before the oldest cycle is dropped for each new one. 100 at a
+# 10s interval rides out about 16 minutes of outage.
 buffer_max_batches: 100
 
 # Seconds to wait for the ingestion API before treating a send as failed.

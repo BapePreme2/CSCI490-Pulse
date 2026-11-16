@@ -49,11 +49,9 @@ no restart.
 
 - **API:** stops evaluating, then sends any queued notifications for up to
   10 seconds before exiting. Agents keep collecting meanwhile and deliver
-  everything when it is back, as long as the outage fits in their buffer.
-  The buffer holds 5,000 metrics by default (`buffer_max_batches` × 50): at
-  the default 10s interval that is about 9 minutes for a host sending 90
-  metrics per report, like the development machine, and about 16 minutes
-  for a container host's 50.
+  everything when it is back, as long as the outage fits in their buffer:
+  100 collection cycles by default (`buffer_max_batches`), about 16 minutes
+  at the default 10s interval.
   For 90 seconds after it starts again, alerts on quiet hosts are held
   rather than resolved, so a restart doesn't resolve and re-fire every
   alert.
@@ -352,12 +350,37 @@ the API couldn't reach Postgres for longer than its 90-second catch-up
 window, or the rule was disabled, edited, or deleted. It never means the
 values recovered, which is why it's reported separately.
 
-### An agent logs "Metric buffer overflowed"
+### An agent logs "Metric buffer full"
 
-The API has been unreachable longer than the agent's buffer holds, and the
-oldest metrics are being dropped, so that period will have a gap. Fix the
-connection first. To ride out longer outages, raise `buffer_max_batches`
-in the agent's config, which costs memory on the host.
+The API has been unreachable longer than the agent's buffer holds (100
+collection cycles by default, about 16 minutes at a 10s interval), and the
+oldest cycle is dropped for each new one, so that period will have a gap.
+Fix the connection first. To ride out longer outages, raise
+`buffer_max_batches` in the agent's config: each buffered cycle of a
+90-metric host takes about 26 KB of the agent's memory (2.5 MB for the
+default 100).
+
+### The API logs "Alert evaluation took ...s, longer than its 10s interval"
+
+One pass over every enabled rule took longer than
+`PULSE_ALERT_INTERVAL_SECONDS`, so rules are being checked less often than
+configured. The cost of a pass is the number of samples in every matching
+series' window: hosts × matching series × window length. In order of
+effect:
+
+1. **Anomaly rules with long baselines.** Each one reads its whole baseline
+   window for every series it watches, every cycle: an hour of samples per
+   series by default. Shorten `baseline_seconds`, or narrow the rule with a
+   tag filter (overall CPU with `{"core": null}` rather than every core).
+2. **Fleet-wide rules on per-core or per-port metrics.** A rule on
+   `cpu.usage` with no tag filter watches nine series per 8-core host.
+3. **A longer interval.** `PULSE_ALERT_INTERVAL_SECONDS=20` halves the work
+   per minute, at the cost of alerts firing up to 20 seconds later.
+
+For scale: in the OPS-06 load test, a pass over 500 hosts with seven
+rules, one of them an anomaly rule with a 1-hour baseline, read 294,000
+samples in 1.9 seconds, 63% of them for the anomaly rule.
+[`docs/ops-06-load-test.md`](ops-06-load-test.md) has the details.
 
 ### An agent logs "Server rejected N metric(s) with HTTP 422"
 
@@ -399,6 +422,7 @@ The lines worth knowing, and what they mean.
 | `Database unavailable` (ERROR) + traceback | A request failed because Postgres is down; it was answered with `503`. |
 | `psycopg.pool: error connecting in 'pool-1': ...` (WARNING) | The connection pool is still trying to reach Postgres. |
 | `Alert evaluation failed` + traceback | A bug. The evaluator keeps running; report it with the traceback. |
+| `Alert evaluation took 12.3s, longer than its 10s interval; ...` (WARNING) | Rules are being checked less often than configured; see [above](#the-api-logs-alert-evaluation-took-s-longer-than-its-10s-interval). |
 | `No API keys configured (PULSE_API_KEYS); all agent requests will be rejected` | `PULSE_API_KEYS` is empty. |
 | `Sent <channel> notification for alert N (fired)` | A notification was delivered. |
 | `<channel> notification for alert N (fired) failed, retrying in 5s: ...` | A delivery failed and will be retried. |
@@ -413,5 +437,5 @@ The lines worth knowing, and what they mean.
 | `HTTP 401 from <endpoint>: check api_key; will retry` | Wrong API key. |
 | `Send failed with HTTP 503 from <endpoint>; will retry` | The API is up but can't reach Postgres. |
 | `Server rejected N metric(s) with HTTP 422, dropping them: ...` | Invalid batch; dropped, not retried. |
-| `Metric buffer overflowed, dropped N oldest metric(s)` | The API has been unreachable longer than the buffer holds. |
+| `Metric buffer full (100 batches), dropped N oldest metric(s)` | The API has been unreachable longer than the buffer holds. |
 | `Endpoint ... is not HTTPS; the API key is sent in plaintext` | Use `https://` for anything beyond a local test. |

@@ -76,9 +76,15 @@ pytest
   `NetworkCollector`, and `CPUCollector` (which has the same priming
   requirement for `psutil.cpu_percent`) returns no metrics.
 - **`MetricBuffer`** batches collected metrics and retries failed sends
-  with exponential backoff (capped at `max_backoff_seconds`). If the
-  ingestion API is down long enough to exceed `buffer_max_batches`, the
-  oldest metrics are dropped to keep the agent's memory bounded.
+  with exponential backoff (capped at `max_backoff_seconds`). Its capacity
+  is `buffer_max_batches` collection cycles, so the default 100 rides out
+  about 16 minutes of API outage at a 10s interval however many metrics
+  the host reports; past that, the oldest cycle is dropped for each new one
+  to keep the agent's memory bounded (about 26 KB per cycle of 88 metrics,
+  measured with `tracemalloc`: 2.5 MB when full). (Until OPS-06 the cap was 5,000
+  metrics, `buffer_max_batches` times an estimate of 50 per cycle. Real
+  hosts report 50 to 90, so it held about 9 minutes on the development
+  machine, not the 16 the setting implied.)
 - **Disks worth reporting.** `DiskUsageCollector` reports psutil's real
   devices, minus mountpoints that are files (Docker bind-mounts
   `/etc/hostname`, `/etc/hosts`, and `/etc/resolv.conf` into every
@@ -152,3 +158,9 @@ pytest
 | --- | --- |
 | SEC-01 listening-port scan per host | `pulse_agent/collectors/ports.py`, `pulse_agent/agent.py`, `tests/test_ports.py`; dashboard `src/metrics/ports.ts`, `src/components/ListeningPorts.tsx` (on the host page) |
 | SEC-02 flag exposed services | `pulse_agent/collectors/ports.py` (`DEFAULT_SENSITIVE_PORTS`, `network_reachable`), `pulse_agent/config.py` (`sensitive_ports`), `config.example.yaml`, `tests/test_ports.py`, `tests/test_config.py`; dashboard `src/components/ListeningPorts.tsx` (badge + warning), `src/components/RuleForm.tsx` (metric suggestions) |
+
+## Task mapping (Week 12)
+
+| Task | File(s) |
+| --- | --- |
+| OPS-06 buffer capacity counted in collection cycles | `pulse_agent/buffer.py`, `pulse_agent/config.py` (`buffer_max_batches` at least 1), `config.example.yaml`, `tests/test_buffer.py`, `tests/test_config.py`; the load test itself is in `ingest/` and `docs/ops-06-load-test.md` |

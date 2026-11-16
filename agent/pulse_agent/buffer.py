@@ -20,32 +20,42 @@ class MetricBuffer:
     backoff, so a temporarily unreachable ingestion API doesn't lose data
     or spam it with retries.
 
-    Metrics are only dropped once the buffer exceeds its capacity, at which
-    point the oldest are discarded to keep the agent's own memory bounded
-    during a prolonged outage.
+    Capacity is counted in batches, one per collection cycle, so
+    `max_batches` is a length of outage the agent rides out (100 batches at
+    a 10s interval is about 16 minutes) however many metrics a host
+    reports. Once a prolonged outage exceeds it, the oldest batch is dropped
+    for each new one, which keeps the agent's own memory bounded.
     """
 
     def __init__(
         self,
         max_batches: int = 100,
-        metrics_per_batch_estimate: int = 50,
         base_backoff_seconds: float = 1.0,
         max_backoff_seconds: float = 60.0,
     ) -> None:
-        self._pending: deque[Metric] = deque()
-        self._max_metrics = max_batches * metrics_per_batch_estimate
+        if max_batches < 1:
+            raise ValueError("max_batches must be at least 1")
+        self._batches: deque[list[Metric]] = deque()
+        self._count = 0
+        self._max_batches = max_batches
         self._base_backoff = base_backoff_seconds
         self._max_backoff = max_backoff_seconds
         self._consecutive_failures = 0
         self._next_attempt_time = 0.0
 
     def add(self, metrics: list[Metric]) -> None:
-        self._pending.extend(metrics)
-        overflow = len(self._pending) - self._max_metrics
-        if overflow > 0:
-            for _ in range(overflow):
-                self._pending.popleft()
-            logger.warning("Metric buffer overflowed, dropped %d oldest metric(s)", overflow)
+        if not metrics:
+            return
+        self._batches.append(list(metrics))
+        self._count += len(metrics)
+        dropped = 0
+        while len(self._batches) > self._max_batches:
+            dropped += len(self._batches.popleft())
+        if dropped:
+            self._count -= dropped
+            logger.warning(
+                "Metric buffer full (%d batches), dropped %d oldest metric(s)", self._max_batches, dropped
+            )
 
     def flush(self, sender: Sender, now: float | None = None) -> bool:
         """Attempt to send everything currently buffered as one batch.
@@ -54,12 +64,12 @@ class MetricBuffer:
         False if a send was skipped (still in backoff) or failed.
         """
         now = time.time() if now is None else now
-        if not self._pending:
+        if not self._batches:
             return True
         if now < self._next_attempt_time:
             return False
 
-        batch = list(self._pending)
+        batch = [metric for pending in self._batches for metric in pending]
         try:
             success = sender.send(batch)
         except Exception:
@@ -67,7 +77,8 @@ class MetricBuffer:
             success = False
 
         if success:
-            self._pending.clear()
+            self._batches.clear()
+            self._count = 0
             self._consecutive_failures = 0
             self._next_attempt_time = 0.0
             return True
@@ -82,4 +93,5 @@ class MetricBuffer:
         return False
 
     def __len__(self) -> int:
-        return len(self._pending)
+        """Buffered metrics (not batches)."""
+        return self._count

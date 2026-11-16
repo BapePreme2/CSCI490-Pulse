@@ -1,3 +1,5 @@
+import pytest
+
 from pulse_agent.buffer import MetricBuffer
 from pulse_agent.metrics import Metric
 
@@ -78,12 +80,57 @@ def test_sender_exception_is_treated_as_failure():
     assert len(buffer) == 1
 
 
-def test_buffer_drops_oldest_when_over_capacity():
-    buffer = MetricBuffer(max_batches=1, metrics_per_batch_estimate=50)
-    for i in range(60):
-        buffer.add([make_metric(name=f"m{i}")])
+def test_buffer_drops_the_oldest_batch_when_over_capacity():
+    buffer = MetricBuffer(max_batches=2)
+    for i in range(3):
+        buffer.add([make_metric(name=f"cycle{i}-{j}") for j in range(3)])
 
-    assert len(buffer) == 50
-    remaining_names = {m.name for m in buffer._pending}
-    assert "m0" not in remaining_names
-    assert "m59" in remaining_names
+    assert len(buffer) == 6
+    names = [m.name for batch in buffer._batches for m in batch]
+    assert names == ["cycle1-0", "cycle1-1", "cycle1-2", "cycle2-0", "cycle2-1", "cycle2-2"]
+
+
+def test_capacity_is_counted_in_batches_not_metrics():
+    # A real host reports ~90 metrics per cycle; 100 batches must hold 100
+    # cycles of them, not 5,000 metrics' worth (the old per-metric cap, which
+    # covered ~9 minutes of outage at a 10s interval instead of ~16).
+    buffer = MetricBuffer(max_batches=100)
+    for i in range(100):
+        buffer.add([make_metric(name=f"m{i}") for _ in range(90)])
+
+    assert len(buffer) == 9000
+    buffer.add([make_metric(name="m100")])
+    assert len(buffer) == 9000 - 90 + 1
+
+
+def test_overflow_logs_how_many_metrics_were_dropped(caplog):
+    buffer = MetricBuffer(max_batches=1)
+    buffer.add([make_metric()] * 4)
+    buffer.add([make_metric()])
+
+    assert "Metric buffer full (1 batches), dropped 4 oldest metric(s)" in caplog.text
+
+
+def test_flush_sends_every_buffered_batch_oldest_first():
+    buffer = MetricBuffer()
+    sender = StubSender([False, True])
+    buffer.add([make_metric(name="a"), make_metric(name="b")])
+    buffer.flush(sender, now=0.0)
+    buffer.add([make_metric(name="c")])
+
+    assert buffer.flush(sender, now=10.0) is True
+    assert [m.name for m in sender.calls[-1]] == ["a", "b", "c"]
+    assert len(buffer) == 0
+
+
+def test_adding_an_empty_batch_uses_no_capacity():
+    buffer = MetricBuffer(max_batches=1)
+    buffer.add([make_metric(name="kept")])
+    buffer.add([])
+
+    assert [m.name for batch in buffer._batches for m in batch] == ["kept"]
+
+
+def test_max_batches_must_be_at_least_one():
+    with pytest.raises(ValueError):
+        MetricBuffer(max_batches=0)
