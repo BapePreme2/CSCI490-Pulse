@@ -4,6 +4,21 @@ A self-built cloud infrastructure monitoring platform for CSCI 490
 (Capstone), Fall 2026 — a host agent, an ingestion pipeline, a
 threshold-and-duration alerting engine, and a fleet dashboard.
 
+```mermaid
+flowchart LR
+  AG["pulse-agent<br/>on each host"] -->|"POST /metrics<br/>every 10s"| API["Ingest API<br/>+ rule evaluator"]
+  API --> DB[("PostgreSQL")]
+  DASH["Dashboard<br/>React"] -->|"REST"| API
+  API -->|"fire / resolve"| OUT["Email and Slack"]
+```
+
+An agent written for this project (not a wrapper around a cloud provider's
+metrics API) reports each host's CPU, load, memory, disk, network, and
+listening ports. The API stores them as time series in Postgres, evaluates
+alert rules against them every 10 seconds, and notifies by email and Slack.
+The dashboard shows the whole fleet, each host's live and historical data,
+the alert history, and the rule editor.
+
 See the semester plan (metrics catalog + week-by-week task breakdown) for
 the full scope and schedule.
 
@@ -16,30 +31,76 @@ scripts/demo.sh        # everything, on a fresh demo database; then open http://
 It starts Postgres, the ingest API, a local inbox that prints every alert
 email, this machine's agent, three container hosts, and the dashboard, and
 Ctrl-C stops them. It needs Docker, `ingest/.venv` (with the dev extras),
-`agent/.venv`, and `dashboard/node_modules`; each project's README has the
-setup. `--no-fleet` skips the containers.
+`agent/.venv`, and `dashboard/node_modules`; [docs/setup.md](docs/setup.md)
+sets those up. `--no-fleet` skips the containers.
+
+## What it does
+
+- **Collects** 23 host metrics (per core, per disk, per interface) with a
+  lightweight Python agent that buffers and retries through API
+  outages, and runs under systemd or in Docker.
+- **Ingests** batches over an API-key-authenticated HTTP API, validated and
+  written in one transaction, idempotently, so retried batches are stored
+  once.
+- **Alerts** on threshold rules ("`cpu.usage > 80` for 5 minutes",
+  per host or fleet-wide, filtered by tags) and anomaly rules ("more than
+  3σ above this series' own baseline"), each series judged on its own,
+  through an OK → Pending → Firing → Resolved state machine kept in
+  Postgres so restarts don't re-fire anything.
+- **Notifies** by email and Slack on fire and resolve, and says plainly when
+  an alert closed because data stopped arriving rather than because the
+  value recovered.
+- **Shows** a fleet overview with online/offline status, a page per host
+  with live tiles, history charts with anomaly markers, and listening
+  ports, the alert history, and a rule editor.
+- **Flags** sensitive services (SSH, databases, ...) that other machines
+  can reach.
+
+## Documentation
+
+| Document | What it covers |
+| --- | --- |
+| [docs/architecture.md](docs/architecture.md) | How the parts fit together: diagrams of the system, the data flows, the alert state machine, and the data model; design decisions; security model; known limits |
+| [docs/setup.md](docs/setup.md) | From a fresh clone to a running stack, step by step, plus every configuration setting |
+| [docs/runbook.md](docs/runbook.md) | Operating it: starting and stopping, health checks, routine tasks, backups, and fixing problems |
+| [agent/README.md](agent/README.md) | Developing the agent: collectors, delivery, labeling |
+| [agent/DEPLOY.md](agent/DEPLOY.md) | Installing the agent on a real server as a systemd service, or in Docker |
+| [ingest/README.md](ingest/README.md) | The API in detail: every endpoint, the schema, rule evaluation, alerts, anomaly detection, notifications |
+| [dashboard/README.md](dashboard/README.md) | The dashboard's structure and pages |
+| [docs/ops-03-stability-run.md](docs/ops-03-stability-run.md) | Running the MVP against a four-host test fleet with injected faults: what broke and how it was fixed |
 
 ## Layout
 
 - `agent/` — the host monitoring agent (Python). Collects CPU, load
-  average, memory, disk, and network metrics and reports them to the
-  ingestion API. See `agent/README.md` to develop it, or
-  `agent/DEPLOY.md` to put it on a machine you want monitored.
-- `ingest/` — ingestion API + Postgres storage layer. See `ingest/README.md`.
-- `dashboard/` — fleet and single-host dashboard (React). See
-  `dashboard/README.md`.
+  average, memory, disk, network, and listening-port data and reports it to
+  the ingestion API.
+- `ingest/` — ingestion API, Postgres storage layer, rule evaluator, and
+  notifications (Python, FastAPI).
+- `dashboard/` — fleet and single-host dashboard (React, TypeScript).
+- `docs/` — architecture, setup, run-book, and the OPS-03 stability run.
 - `scripts/dev-db.sh` — starts/stops the local development Postgres (Docker).
 - `scripts/demo.sh` — the whole MVP in one terminal (above).
-- `docs/` — the OPS-03 stability run (`ops-03-stability-run.md`).
 - `scripts/test-fleet.sh` — starts a fleet of agents in Docker containers,
   each a separate host, against a local API (`up 3`, `down`, `stop fleet-2`,
-  ...). What running the MVP against it found and fixed is in
-  `docs/ops-03-stability-run.md`.
+  ...).
 - `scripts/smoke-test.sh` — end-to-end check of the whole pipeline (agent →
   API → alert → email + Slack) against a throwaway database; prints one line
-  per check. See `ingest/README.md`.
+  per check.
 
 Each subdirectory is its own project with its own dependencies.
+
+## Tests
+
+```bash
+(cd agent && .venv/bin/pytest)
+(cd ingest && .venv/bin/pytest)          # needs Postgres: scripts/dev-db.sh up
+(cd dashboard && npm test && npm run build)
+scripts/smoke-test.sh
+```
+
+Unit tests, Postgres integration tests, tests that run the real agent and
+API as separate processes, and the smoke test. See
+[docs/setup.md](docs/setup.md#running-the-tests).
 
 ## AI assistance
 
@@ -56,3 +117,15 @@ quality, and originality of the submitted work.
 
 The other Week 8 tasks are mapped in `ingest/README.md`, `agent/README.md`,
 and `dashboard/README.md`.
+
+## Task mapping (Week 11)
+
+| Task | File(s) |
+| --- | --- |
+| OPS-05 architecture and setup documentation | `README.md`, `docs/architecture.md` (diagrams, design, security, limits), `docs/setup.md` (setup and configuration reference), `docs/runbook.md` (operations and troubleshooting), `agent/DEPLOY.md` (one corrected log message) |
+
+Every step in `docs/setup.md` was run in order on a fresh clone while
+writing it, ending with all three test suites and the smoke test passing.
+The run-book was checked against that same live stack: the health checks,
+removing a host, backup and restore, pruning, a Postgres outage, the
+clock-skew case, and each error message it quotes.

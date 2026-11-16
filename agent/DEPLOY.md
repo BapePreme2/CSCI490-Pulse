@@ -198,7 +198,7 @@ container "hosts" against a local API in one command; see
 | Symptom | Likely cause |
 | --- | --- |
 | `Config error: ...` at startup | Something in `config.yaml` is wrong -- the message names the exact field. Fix it and rerun Step 4 before touching systemd. |
-| Agent logs `Could not reach the ingestion API` | Check `endpoint`, check the target host can reach it at all (`curl <endpoint-without-/metrics>/health`), check outbound firewall rules. |
+| Agent logs `Could not reach <endpoint>: ...` | Check `endpoint`, check the target host can reach it at all (`curl <endpoint-without-/metrics>/health`), check outbound firewall rules. |
 | Agent logs `HTTP 401 ... check api_key` | `api_key` in `config.yaml` doesn't match any key in the API's `PULSE_API_KEYS`. |
 | `systemctl status` shows `failed` immediately | `journalctl -u pulse-agent -n 50` will show the actual Python error -- usually a config problem Step 4 would have caught, or wrong file paths/ownership in the unit file. |
 | Host never shows `"status": "online"` | The agent process may not be running at all (check `systemctl status`), or it's running but misconfigured (check its logs) -- this endpoint reflects the database, not the agent directly. |
