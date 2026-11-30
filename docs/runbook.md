@@ -227,7 +227,8 @@ The API hasn't received a report from it in 30 seconds.
 4. **Is `interval_seconds` above 30?** Then the host is offline between
    every pair of reports. Lower it.
 
-A host-down rule (`"kind": "host_down"`) turns this into an alert: it fires
+A host-down rule (the **Host down** type in the dashboard's rule form, or
+`"kind": "host_down"` through the API) turns this into an alert: it fires
 once a host has been silent for the rule's threshold (at least 30 seconds)
 and resolves when the host reports again. It waits 90 seconds after the API
 restarts before judging any host, so a restart doesn't fire it.
@@ -421,7 +422,7 @@ The lines worth knowing, and what they mean.
 | `New host registered: <name>` | A host's first report. |
 | `Alert N pending, fires if sustained for 300s: ...` | A rule started breaching on a series. |
 | `Alert N FIRING: ...` (WARNING) | The breach was sustained; notifications go out. |
-| `Alert N resolved (recovered) after 420s firing: ...` | The value came back within the threshold. |
+| `Alert N resolved (recovered) after 420s firing: ...` | The value came back within the threshold (for a host-down rule, the host is reporting again). |
 | `Alert N resolved (not_evaluated) ...` | The series stopped being evaluated; not a recovery. |
 | `Alert evaluation skipped, database unavailable: ...` | Postgres is down; the evaluator retries every cycle. |
 | `Database unavailable` (ERROR) + traceback | A request failed because Postgres is down; it was answered with `503`. |

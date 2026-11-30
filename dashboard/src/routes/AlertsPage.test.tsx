@@ -42,6 +42,17 @@ function alert(overrides: Partial<Alert> = {}): Alert {
   };
 }
 
+const HOST_DOWN: Partial<Alert> = {
+  rule_name: "Host down",
+  kind: "host_down",
+  metric_name: "host.silence",
+  unit: "seconds",
+  tags: {},
+  operator: ">=",
+  threshold: 120,
+  duration_seconds: 0,
+};
+
 function resolvedAlert(overrides: Partial<Alert> = {}): Alert {
   return alert({
     id: 2,
@@ -208,6 +219,54 @@ describe("AlertsPage", () => {
     expect(c.getByText("Last value seen")).toBeInTheDocument();
     expect(c.getByText(/not because the value recovered/)).toBeInTheDocument();
     expect(c.getByText("· rule since deleted", { exact: false })).toBeInTheDocument();
+  });
+
+  it("shows a host-down alert as when the host went silent and how long for so far", async () => {
+    // Last heard from 7 minutes ago; fired 2 minutes after that.
+    fetchAlerts.mockResolvedValue(
+      history([alert({ ...HOST_DOWN, pending_since: NOW - 420, fired_at: NOW - 300, last_value: 415 })]),
+    );
+
+    renderAlerts();
+    await flush();
+
+    const c = card("Host down on web-1");
+    expect(c.getByText("no report for 2m")).toBeInTheDocument();
+    expect(c.getByText("Went silent").nextSibling).toHaveTextContent("7m ago");
+    expect(c.getByText("Silent for").nextSibling).toHaveTextContent("7m so far");
+    expect(c.getByText("Firing for").nextSibling).toHaveTextContent("5m so far");
+    expect(c.queryByText("Series")).not.toBeInTheDocument();
+    expect(c.queryByText(/host\.silence/)).not.toBeInTheDocument();
+  });
+
+  it("shows how long a recovered host was silent, up to the report that ended it", async () => {
+    // Fired an hour ago, 2 minutes after the host went quiet; resolved 425s
+    // later by a check that found it had reported 5s before.
+    fetchAlerts.mockResolvedValue(
+      history([resolvedAlert({ ...HOST_DOWN, pending_since: NOW - 3600 - 120, last_value: 5 })]),
+    );
+
+    renderAlerts();
+    await flush();
+
+    const c = card("Host down on web-1");
+    expect(c.getByText("Resolved", { selector: ".alert-badge" })).toBeInTheDocument();
+    expect(c.getByText("Silent for").nextSibling).toHaveTextContent(/^9m$/);
+    expect(c.getByText("Fired for").nextSibling).toHaveTextContent("7m 5s");
+  });
+
+  it("says a no-longer-evaluated host-down alert's host did not come back", async () => {
+    fetchAlerts.mockResolvedValue(
+      history([resolvedAlert({ ...HOST_DOWN, resolve_reason: "not_evaluated", last_value: 150 })]),
+    );
+
+    renderAlerts();
+    await flush();
+
+    const c = card("Host down on web-1");
+    expect(c.getByText("Silent for").nextSibling).toHaveTextContent("at least 2m 30s");
+    expect(c.getByText(/not because it started reporting again/)).toBeInTheDocument();
+    expect(c.queryByText(/not because the value recovered/)).not.toBeInTheDocument();
   });
 
   it("counts firing alerts on the chosen host", async () => {

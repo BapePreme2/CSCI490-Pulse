@@ -153,3 +153,84 @@ describe("anomaly rules", () => {
     });
   });
 });
+
+describe("host-down rules", () => {
+  const HOST_DOWN: AlertRule = {
+    ...RULE,
+    name: "Host down",
+    metric_name: "host.silence",
+    operator: ">=",
+    threshold: 120,
+    duration_seconds: 0,
+    tag_filter: {},
+    kind: "host_down",
+  };
+
+  it("round-trips an existing rule unchanged", () => {
+    expect(inputFromForm(formFromRule(HOST_DOWN))).toEqual({
+      ok: true,
+      input: {
+        name: "Host down",
+        metric_name: "host.silence",
+        operator: ">=",
+        threshold: 120,
+        duration_seconds: 0,
+        host: "web-1",
+        tag_filter: {},
+        enabled: false,
+        kind: "host_down",
+        baseline_seconds: null,
+      },
+    });
+  });
+
+  it("leaves the fields it hides at their defaults, so switching the type starts from a blank metric", () => {
+    const state = formFromRule(HOST_DOWN);
+
+    expect([state.threshold, state.metricName, state.operator, state.durationSeconds, state.tagFilter]).toEqual([
+      "120",
+      "",
+      ">",
+      "300",
+      [],
+    ]);
+  });
+
+  it("sends the API's fixed values whatever the hidden fields still hold", () => {
+    const result = inputFromForm(
+      form({
+        kind: "host_down",
+        threshold: "90",
+        metricName: "",
+        operator: "<",
+        durationSeconds: "soon",
+        tagFilter: [{ key: "", absent: true, value: "" }],
+      }),
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      input: { metric_name: "host.silence", operator: ">=", threshold: 90, duration_seconds: 0, tag_filter: {} },
+    });
+  });
+
+  it.each(["30", "86400", "90.5"])("accepts %s seconds of silence", (threshold) => {
+    const result = inputFromForm(form({ kind: "host_down", threshold }));
+
+    expect(result.ok && result.input.threshold).toBe(Number(threshold));
+  });
+
+  it.each(["", "soon", "29", "86401"])("rejects %j seconds of silence", (threshold) => {
+    expect(inputFromForm(form({ kind: "host_down", threshold }))).toEqual({
+      ok: false,
+      errors: ["Silent for must be a number of seconds, 30-86400."],
+    });
+  });
+
+  it("still needs a name", () => {
+    expect(inputFromForm(form({ kind: "host_down", name: " ", threshold: "60" }))).toEqual({
+      ok: false,
+      errors: ["Name is required."],
+    });
+  });
+});

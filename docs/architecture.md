@@ -203,7 +203,7 @@ stateDiagram-v2
   resolved. Every resolved row is an alert that really fired, which is
   exactly what the alert history page lists.
 - `resolve_reason` is `recovered` when the value came back within the
-  threshold, and `not_evaluated` when the series stopped being evaluated:
+  threshold (for a host-down rule, when the host reported again), and `not_evaluated` when the series stopped being evaluated:
   the host went quiet, or the rule was disabled, edited, or deleted. Pulse
   never reports a host that went dark as having recovered.
 - For 90 seconds after the API starts, or after the database comes back, an

@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { FormEvent } from "react";
 import type { AlertRuleInput } from "../api/types";
 import { formatDuration } from "../rules/format";
-import { OPERATORS, inputFromForm, isAbove } from "../rules/form";
+import { DEFAULT_HOST_DOWN_SECONDS, MIN_HOST_DOWN_SECONDS, OPERATORS, inputFromForm, isAbove } from "../rules/form";
 import type { RuleFormState, TagFilterRow } from "../rules/form";
 
 /** Metric names the Pulse agent reports, offered as suggestions only: any
@@ -54,14 +54,18 @@ export function RuleForm({ title, initial, hosts, submitLabel, onSubmit, onCance
   const set = <K extends keyof RuleFormState>(key: K, value: RuleFormState[K]) =>
     setForm((current) => ({ ...current, [key]: value }));
 
-  // The threshold means something else for each kind (a value vs. a number
-  // of σ), so switching kinds starts it over rather than carry "80" into "80σ".
+  // The threshold means something else for each kind (a value, a number of
+  // σ, or seconds of silence), so switching kinds starts it over rather than
+  // carry "80" into "80σ".
   const setKind = (kind: RuleFormState["kind"]) =>
     setForm((current) =>
-      current.kind === kind ? current : { ...current, kind, threshold: kind === "anomaly" ? "3" : "" },
+      current.kind === kind ? current : { ...current, kind, threshold: KIND_DEFAULT_THRESHOLDS[kind] },
     );
 
   const anomaly = form.kind === "anomaly";
+  // A host-down rule watches no metric of its own, so the fields for
+  // choosing one (metric, operator, duration, tag filter) are hidden.
+  const hostDown = form.kind === "host_down";
 
   const setRow = (index: number, change: Partial<TagFilterRow>) =>
     set(
@@ -104,6 +108,7 @@ export function RuleForm({ title, initial, hosts, submitLabel, onSubmit, onCance
           <select value={form.kind} onChange={(e) => setKind(e.target.value as RuleFormState["kind"])}>
             <option value="threshold">Threshold: the value crosses a fixed number</option>
             <option value="anomaly">Anomaly: the value is unusual for this series</option>
+            <option value="host_down">Host down: a host stops reporting</option>
           </select>
         </label>
 
@@ -112,33 +117,54 @@ export function RuleForm({ title, initial, hosts, submitLabel, onSubmit, onCance
           <input value={form.name} onChange={(e) => set("name", e.target.value)} placeholder="e.g. High CPU" />
         </label>
 
-        <label className="rule-form-field rule-form-field--wide">
-          Metric
-          <input
-            value={form.metricName}
-            onChange={(e) => set("metricName", e.target.value)}
-            list="rule-form-metrics"
-            placeholder="e.g. cpu.usage"
-          />
-          <datalist id="rule-form-metrics">
-            {KNOWN_METRICS.map((name) => (
-              <option key={name} value={name} />
-            ))}
-          </datalist>
-        </label>
+        {!hostDown && (
+          <label className="rule-form-field rule-form-field--wide">
+            Metric
+            <input
+              value={form.metricName}
+              onChange={(e) => set("metricName", e.target.value)}
+              list="rule-form-metrics"
+              placeholder="e.g. cpu.usage"
+            />
+            <datalist id="rule-form-metrics">
+              {KNOWN_METRICS.map((name) => (
+                <option key={name} value={name} />
+              ))}
+            </datalist>
+          </label>
+        )}
 
-        <label className="rule-form-field">
-          Operator
-          <select value={form.operator} onChange={(e) => set("operator", e.target.value as RuleFormState["operator"])}>
-            {OPERATORS.map((op) => (
-              <option key={op} value={op}>
-                {op}
-              </option>
-            ))}
-          </select>
-        </label>
+        {!hostDown && (
+          <label className="rule-form-field">
+            Operator
+            <select
+              value={form.operator}
+              onChange={(e) => set("operator", e.target.value as RuleFormState["operator"])}
+            >
+              {OPERATORS.map((op) => (
+                <option key={op} value={op}>
+                  {op}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
 
-        {anomaly ? (
+        {hostDown ? (
+          <div className="rule-form-field">
+            <label htmlFor="rule-form-silence">Silent for (seconds)</label>
+            <input
+              id="rule-form-silence"
+              inputMode="numeric"
+              value={form.threshold}
+              onChange={(e) => set("threshold", e.target.value)}
+              aria-describedby="rule-form-silence-hint"
+            />
+            <span id="rule-form-silence-hint" className="rule-form-hint">
+              {silenceHint(form.threshold)}
+            </span>
+          </div>
+        ) : anomaly ? (
           <div className="rule-form-field">
             <label htmlFor="rule-form-sigma">Sigma (σ)</label>
             <input
@@ -182,19 +208,21 @@ export function RuleForm({ title, initial, hosts, submitLabel, onSubmit, onCance
         )}
 
         {/* Not a wrapping <label>: the hint would become part of the field's name. */}
-        <div className="rule-form-field">
-          <label htmlFor="rule-form-duration">For (seconds)</label>
-          <input
-            id="rule-form-duration"
-            inputMode="numeric"
-            value={form.durationSeconds}
-            onChange={(e) => set("durationSeconds", e.target.value)}
-            aria-describedby="rule-form-duration-hint"
-          />
-          <span id="rule-form-duration-hint" className="rule-form-hint">
-            {durationHint(form.durationSeconds)}
-          </span>
-        </div>
+        {!hostDown && (
+          <div className="rule-form-field">
+            <label htmlFor="rule-form-duration">For (seconds)</label>
+            <input
+              id="rule-form-duration"
+              inputMode="numeric"
+              value={form.durationSeconds}
+              onChange={(e) => set("durationSeconds", e.target.value)}
+              aria-describedby="rule-form-duration-hint"
+            />
+            <span id="rule-form-duration-hint" className="rule-form-hint">
+              {durationHint(form.durationSeconds)}
+            </span>
+          </div>
+        )}
 
         <label className="rule-form-field">
           Hosts
@@ -209,59 +237,61 @@ export function RuleForm({ title, initial, hosts, submitLabel, onSubmit, onCance
         </label>
       </div>
 
-      <fieldset className="rule-form-tags">
-        <legend>Tag filter</legend>
-        <p className="rule-form-hint">
-          Narrows which series the rule watches. Use "must be absent" with <code>core</code> to watch overall CPU
-          instead of every core.
-        </p>
-        {form.tagFilter.map((row, index) => (
-          <div className="rule-form-tag-row" key={index}>
-            <input
-              aria-label={`Tag ${index + 1} name`}
-              value={row.key}
-              onChange={(e) => setRow(index, { key: e.target.value })}
-              placeholder="tag, e.g. core"
-            />
-            <select
-              aria-label={`Tag ${index + 1} match`}
-              value={row.absent ? "absent" : "equals"}
-              onChange={(e) => setRow(index, { absent: e.target.value === "absent" })}
-            >
-              <option value="equals">equals</option>
-              <option value="absent">must be absent</option>
-            </select>
-            {!row.absent && (
+      {!hostDown && (
+        <fieldset className="rule-form-tags">
+          <legend>Tag filter</legend>
+          <p className="rule-form-hint">
+            Narrows which series the rule watches. Use "must be absent" with <code>core</code> to watch overall CPU
+            instead of every core.
+          </p>
+          {form.tagFilter.map((row, index) => (
+            <div className="rule-form-tag-row" key={index}>
               <input
-                aria-label={`Tag ${index + 1} value`}
-                value={row.value}
-                onChange={(e) => setRow(index, { value: e.target.value })}
-                placeholder="value, e.g. /"
+                aria-label={`Tag ${index + 1} name`}
+                value={row.key}
+                onChange={(e) => setRow(index, { key: e.target.value })}
+                placeholder="tag, e.g. core"
               />
-            )}
-            <button
-              type="button"
-              className="button button--ghost"
-              aria-label={`Remove tag ${index + 1}`}
-              onClick={() =>
-                set(
-                  "tagFilter",
-                  form.tagFilter.filter((_, i) => i !== index),
-                )
-              }
-            >
-              Remove
-            </button>
-          </div>
-        ))}
-        <button
-          type="button"
-          className="button button--ghost"
-          onClick={() => set("tagFilter", [...form.tagFilter, { key: "", absent: false, value: "" }])}
-        >
-          Add tag filter
-        </button>
-      </fieldset>
+              <select
+                aria-label={`Tag ${index + 1} match`}
+                value={row.absent ? "absent" : "equals"}
+                onChange={(e) => setRow(index, { absent: e.target.value === "absent" })}
+              >
+                <option value="equals">equals</option>
+                <option value="absent">must be absent</option>
+              </select>
+              {!row.absent && (
+                <input
+                  aria-label={`Tag ${index + 1} value`}
+                  value={row.value}
+                  onChange={(e) => setRow(index, { value: e.target.value })}
+                  placeholder="value, e.g. /"
+                />
+              )}
+              <button
+                type="button"
+                className="button button--ghost"
+                aria-label={`Remove tag ${index + 1}`}
+                onClick={() =>
+                  set(
+                    "tagFilter",
+                    form.tagFilter.filter((_, i) => i !== index),
+                  )
+                }
+              >
+                Remove
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            className="button button--ghost"
+            onClick={() => set("tagFilter", [...form.tagFilter, { key: "", absent: false, value: "" }])}
+          >
+            Add tag filter
+          </button>
+        </fieldset>
+      )}
 
       <label className="rule-form-check">
         <input type="checkbox" checked={form.enabled} onChange={(e) => set("enabled", e.target.checked)} />
@@ -278,6 +308,19 @@ export function RuleForm({ title, initial, hosts, submitLabel, onSubmit, onCance
       </div>
     </form>
   );
+}
+
+const KIND_DEFAULT_THRESHOLDS: Record<RuleFormState["kind"], string> = {
+  threshold: "",
+  anomaly: "3",
+  host_down: String(DEFAULT_HOST_DOWN_SECONDS),
+};
+
+function silenceHint(text: string): string {
+  const seconds = Number(text);
+  if (text.trim() === "" || !Number.isFinite(seconds) || seconds <= 0) return "";
+  if (seconds < MIN_HOST_DOWN_SECONDS) return `At least ${MIN_HOST_DOWN_SECONDS}s, when a host shows offline`;
+  return `Fires after ${formatDuration(Math.round(seconds))} without a report`;
 }
 
 function sigmaHint(form: RuleFormState): string {

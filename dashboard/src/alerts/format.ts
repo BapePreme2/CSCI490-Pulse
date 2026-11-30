@@ -24,6 +24,22 @@ export function firingSeconds(
   return Math.max(0, Math.round((alert.resolved_at ?? now) - alert.fired_at));
 }
 
+/** How long a host-down alert's host went without reporting: up to now while
+ * it fires; once it recovered, until the report that ended the silence (the
+ * last check measured `last_value` seconds since that report); and at least
+ * the last check's silence once it's no longer evaluated. Whole seconds. */
+export function silenceSeconds(
+  alert: Pick<Alert, "state" | "resolve_reason" | "pending_since" | "resolved_at" | "last_value">,
+  now: number = Date.now() / 1000,
+): number {
+  const outcome = alertOutcome(alert);
+  if (outcome === "firing") return Math.max(0, Math.round(now - alert.pending_since));
+  if (outcome === "recovered") {
+    return Math.max(0, Math.round((alert.resolved_at ?? now) - alert.last_value - alert.pending_since));
+  }
+  return Math.round(alert.last_value);
+}
+
 /** "cpu.usage{core=0}", the way the API's notifications name a series, or
  * just the metric name when it has no tags. */
 export function describeSeries(alert: Pick<Alert, "metric_name" | "tags">): string {

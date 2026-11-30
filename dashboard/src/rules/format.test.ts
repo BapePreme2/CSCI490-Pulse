@@ -58,6 +58,16 @@ describe("describeCondition for anomaly rules", () => {
   });
 });
 
+describe("describeCondition for host-down rules", () => {
+  it("reads as how long without a report, like the notifications", () => {
+    const rule = { kind: "host_down", baseline_seconds: null, metric_name: "host.silence", operator: ">=", duration_seconds: 0 } as const;
+
+    expect(describeCondition({ ...rule, threshold: 90 })).toBe("no report for 1m 30s");
+    expect(describeCondition({ ...rule, threshold: 3600 })).toBe("no report for 1h");
+    expect(describeCondition({ ...rule, threshold: 90.5 })).toBe("no report for 1m 31s");
+  });
+});
+
 describe("describeTagFilter", () => {
   it("is empty for no filter", () => {
     expect(describeTagFilter({})).toBe("");

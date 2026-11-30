@@ -54,8 +54,10 @@ export type Operator = ">" | ">=" | "<" | "<=";
 /** "threshold" compares each sample's value with `threshold`. "anomaly"
  * compares how many standard deviations it is from the series' baseline over
  * the trailing `baseline_seconds`: `>` 3 is "more than 3σ above", `<` -3
- * "more than 3σ below". */
-export type RuleKind = "threshold" | "anomaly";
+ * "more than 3σ below". "host_down" fires once a host has gone `threshold`
+ * seconds without reporting; the API fixes its other fields (metric
+ * `host.silence`, `>=`, no duration or tag filter). */
+export type RuleKind = "threshold" | "anomaly" | "host_down";
 
 /** What the API accepts to create or replace a rule (`AlertRuleIn`). */
 export interface AlertRuleInput {
@@ -106,10 +108,12 @@ export interface Alert {
   threshold: number;
   duration_seconds: number;
   state: AlertState;
+  /** When it started breaching; for a host-down alert, the host's last report. */
   pending_since: number;
   fired_at: number;
   resolved_at: number | null;
   resolve_reason: ResolveReason | null;
+  /** For a host-down alert, the seconds of silence at the last check. */
   last_value: number;
   last_evaluated_at: number;
   kind: RuleKind;

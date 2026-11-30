@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alertOutcome, describeSeries, firingSeconds, formatAlertValue } from "./format";
+import { alertOutcome, describeSeries, firingSeconds, formatAlertValue, silenceSeconds } from "./format";
 
 describe("alertOutcome", () => {
   it("tells firing, recovered, and no-longer-evaluated apart", () => {
@@ -20,6 +20,32 @@ describe("firingSeconds", () => {
 
   it("never goes negative when the browser's clock is behind the API's", () => {
     expect(firingSeconds({ fired_at: 1000, resolved_at: null }, 990)).toBe(0);
+  });
+});
+
+describe("silenceSeconds", () => {
+  // The host last reported at 1000; the alert fired at 1120.
+  const silent = { state: "firing", resolve_reason: null, pending_since: 1000, resolved_at: null, last_value: 120 } as const;
+
+  it("measures a firing alert's silence up to now", () => {
+    expect(silenceSeconds(silent, 1300.4)).toBe(300);
+  });
+
+  it("never goes negative when the browser's clock is behind the API's", () => {
+    expect(silenceSeconds(silent, 990)).toBe(0);
+  });
+
+  it("ends a recovered alert's silence at the report that ended it", () => {
+    // Resolved at 1500 by a check that found the host reported 5s before.
+    expect(silenceSeconds({ ...silent, state: "resolved", resolve_reason: "recovered", resolved_at: 1500, last_value: 5 })).toBe(
+      495,
+    );
+  });
+
+  it("gives a no-longer-evaluated alert the silence its last check saw", () => {
+    expect(
+      silenceSeconds({ ...silent, state: "resolved", resolve_reason: "not_evaluated", resolved_at: 1500, last_value: 450 }),
+    ).toBe(450);
   });
 });
 

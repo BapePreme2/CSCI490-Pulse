@@ -210,6 +210,95 @@ describe("RulesPage", () => {
     });
   });
 
+  it("creates a host-down rule from just a name, a silence, and the hosts", async () => {
+    fetchRules.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    createRule.mockResolvedValue(rule({ id: 8 }));
+    renderRules();
+    fireEvent.click(await screen.findByRole("button", { name: "New rule" }));
+
+    type("Type", "host_down");
+    for (const label of ["Metric", "Operator", "For (seconds)"]) {
+      expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
+    }
+    expect(screen.queryByRole("group", { name: "Tag filter" })).not.toBeInTheDocument();
+    expect(field("Silent for (seconds)").value).toBe("60");
+    expect(screen.getByText("Fires after 1m without a report")).toBeInTheDocument();
+    type("Silent for (seconds)", "20");
+    expect(screen.getByText("At least 30s, when a host shows offline")).toBeInTheDocument();
+    type("Silent for (seconds)", "120");
+    type("Name", "Host down");
+    await waitFor(() => expect(screen.getByRole("option", { name: "db-1" })).toBeInTheDocument());
+    type("Hosts", "db-1");
+    fireEvent.click(screen.getByRole("button", { name: "Create rule" }));
+
+    await waitFor(() => expect(createRule).toHaveBeenCalledTimes(1));
+    expect(createRule.mock.calls[0][0]).toEqual({
+      name: "Host down",
+      metric_name: "host.silence",
+      operator: ">=",
+      threshold: 120,
+      duration_seconds: 0,
+      host: "db-1",
+      tag_filter: {},
+      enabled: true,
+      kind: "host_down",
+      baseline_seconds: null,
+    });
+  });
+
+  it("lists a host-down rule's condition and keeps it a host-down rule when edited", async () => {
+    const existing = rule({
+      id: 9,
+      name: "Host down",
+      kind: "host_down",
+      metric_name: "host.silence",
+      operator: ">=",
+      threshold: 300,
+      duration_seconds: 0,
+      tag_filter: {},
+    });
+    fetchRules.mockResolvedValue([existing]);
+    updateRule.mockResolvedValue(existing);
+    renderRules();
+
+    const item = await screen.findByRole("listitem", { name: "Host down" });
+    expect(within(item).getByText("no report for 5m")).toBeInTheDocument();
+    expect(within(item).getByText("All hosts")).toBeInTheDocument();
+    fireEvent.click(within(item).getByRole("button", { name: "Edit" }));
+
+    expect([field("Type").value, field("Silent for (seconds)").value]).toEqual(["host_down", "300"]);
+    type("Silent for (seconds)", "600");
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(updateRule).toHaveBeenCalledTimes(1));
+    expect(updateRule.mock.calls[0][1]).toMatchObject({ kind: "host_down", metric_name: "host.silence", threshold: 600 });
+  });
+
+  it("switching a host-down rule to a threshold rule starts from a blank metric", async () => {
+    fetchRules.mockResolvedValue([rule({ name: "Host down", kind: "host_down", metric_name: "host.silence", threshold: 300 })]);
+    renderRules();
+
+    fireEvent.click(within(await screen.findByRole("listitem", { name: "Host down" })).getByRole("button", { name: "Edit" }));
+    type("Type", "threshold");
+
+    expect([field("Metric").value, field("Threshold").value, field("For (seconds)").value]).toEqual(["", "", "300"]);
+  });
+
+  it("labels the API's error on a host-down rule's threshold the way the form does", async () => {
+    fetchRules.mockResolvedValue([]);
+    createRule.mockRejectedValue(
+      new RuleValidationError([{ field: "threshold", message: "seconds of silence, 30-86400" }]),
+    );
+    renderRules();
+    fireEvent.click(await screen.findByRole("button", { name: "New rule" }));
+    type("Type", "host_down");
+    type("Name", "Host down");
+
+    fireEvent.click(screen.getByRole("button", { name: "Create rule" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Silent for: seconds of silence, 30-86400");
+  });
+
   it("shows the duration in words as you type it", async () => {
     fetchRules.mockResolvedValue([]);
     renderRules();

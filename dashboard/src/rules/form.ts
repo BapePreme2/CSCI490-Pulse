@@ -7,6 +7,13 @@ export const MIN_BASELINE_SECONDS = 60;
 export const MAX_BASELINE_SECONDS = 86400;
 export const DEFAULT_BASELINE_SECONDS = 3600;
 
+/** Same limits as the API's host-down threshold: 30 is when a host shows offline. */
+export const MIN_HOST_DOWN_SECONDS = 30;
+export const MAX_HOST_DOWN_SECONDS = 86400;
+export const DEFAULT_HOST_DOWN_SECONDS = 60;
+/** What every host-down rule watches: the seconds since the host last reported. */
+export const HOST_DOWN_METRIC = "host.silence";
+
 /** Whether an operator means "above" (> or >=) rather than "below". */
 export function isAbove(operator: Operator): boolean {
   return operator === ">" || operator === ">=";
@@ -21,7 +28,9 @@ export interface TagFilterRow {
 
 /** The rule form's own state: text fields stay strings until submit. For an
  * anomaly rule, `threshold` is the number of σ as a positive number; the
- * operator says which side of the baseline, and the sign is added on submit. */
+ * operator says which side of the baseline, and the sign is added on submit.
+ * For a host-down rule it's the seconds of silence, and the metric, operator,
+ * duration, and tag filter go unused (the API fixes them). */
 export interface RuleFormState {
   kind: RuleKind;
   name: string;
@@ -52,6 +61,18 @@ export function emptyRuleForm(): RuleFormState {
 }
 
 export function formFromRule(rule: AlertRule): RuleFormState {
+  if (rule.kind === "host_down") {
+    // Its fixed fields stay at the form's defaults, so switching it to
+    // another type starts from a blank metric rather than host.silence.
+    return {
+      ...emptyRuleForm(),
+      kind: rule.kind,
+      name: rule.name,
+      threshold: String(rule.threshold),
+      host: rule.host ?? "",
+      enabled: rule.enabled,
+    };
+  }
   return {
     kind: rule.kind,
     name: rule.name,
@@ -78,6 +99,8 @@ export type FormResult = { ok: true; input: AlertRuleInput } | { ok: false; erro
  * everything again and its 422 field errors are shown the same way.
  */
 export function inputFromForm(form: RuleFormState): FormResult {
+  if (form.kind === "host_down") return hostDownInputFromForm(form);
+
   const errors: string[] = [];
   const name = form.name.trim();
   const metricName = form.metricName.trim();
@@ -137,6 +160,46 @@ export function inputFromForm(form: RuleFormState): FormResult {
       enabled: form.enabled,
       kind: form.kind,
       baseline_seconds: anomaly ? baseline : null,
+    },
+  };
+}
+
+/**
+ * A host-down rule is only a name, a silence, a scope, and enabled. The
+ * fields the form hides for it aren't checked, and the API's fixed values are
+ * sent in their place, whatever they held before the type was switched.
+ */
+function hostDownInputFromForm(form: RuleFormState): FormResult {
+  const errors: string[] = [];
+  const name = form.name.trim();
+  if (!name) errors.push("Name is required.");
+
+  // Not limited to whole seconds: the API isn't, so a rule made through it
+  // with 90.5 can still be edited here.
+  const seconds = Number(form.threshold);
+  if (
+    form.threshold.trim() === "" ||
+    !Number.isFinite(seconds) ||
+    seconds < MIN_HOST_DOWN_SECONDS ||
+    seconds > MAX_HOST_DOWN_SECONDS
+  ) {
+    errors.push(`Silent for must be a number of seconds, ${MIN_HOST_DOWN_SECONDS}-${MAX_HOST_DOWN_SECONDS}.`);
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    input: {
+      name,
+      metric_name: HOST_DOWN_METRIC,
+      operator: ">=",
+      threshold: seconds,
+      duration_seconds: 0,
+      host: form.host === "" ? null : form.host,
+      tag_filter: {},
+      enabled: form.enabled,
+      kind: "host_down",
+      baseline_seconds: null,
     },
   };
 }

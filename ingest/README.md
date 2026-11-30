@@ -605,7 +605,7 @@ The resolve email adds `Resolved at` and `Firing for`. Its subject depends
 on why the alert closed:
 
 - `[Pulse] RESOLVED: ...` when the value came back within the threshold
-  (`recovered`).
+  (`recovered`), or for a host-down rule when the host reported again.
 - `[Pulse] RESOLVED (no longer evaluated): ...` when Pulse stopped
   evaluating it (`not_evaluated`). The email says plainly that this is
   **not** a recovery: the host may have stopped reporting, which can be
@@ -878,8 +878,8 @@ or only the one named in `host`.
   heard from it (`hosts.last_seen_at`, the timestamp that marks a host
   offline), and calls that `host.silence` (`host_down_series()` in
   `store.py`). So the rule above is stored as `host.silence >= 120`, and its
-  alerts carry the silence as their value, in `seconds`, through the
-  history and notifications like any other alert.
+  alerts carry the silence as their value, in `seconds`, through the same
+  state machine and history as any other alert.
 - **Only `name`, `threshold`, `host`, and `enabled` are yours to set.** The
   API fills in `metric_name` `host.silence`, `operator` `>=`,
   `duration_seconds` 0 and no `tag_filter`, and rejects any other value for
@@ -892,6 +892,33 @@ or only the one named in `host`.
   threshold already is one: the alert fires as soon as it's crossed, with no
   pending stage, and its "breaching since" is the host's last report.
 - **Resolves as recovered** on the first cycle after the host reports again.
+- **Notifications talk about the host, not a value** (ALERT-07). In place
+  of the series, value, and "breaching since", a host-down email or Slack
+  message says how long the host has been silent and when it went silent
+  (its last report), and the condition reads `no report for 2m`. From a
+  live run with a 30-second rule, stopping the agent and starting it again
+  41 seconds after its last report:
+
+  ```
+  Host down is FIRING: live-test-host has not reported for 31s.
+
+    Silent for:  31s
+    Condition:   no report for 30s
+    Went silent: 2026-11-30 12:22:31 UTC
+    Fired at:    2026-11-30 12:23:02 UTC
+  ```
+
+  ```
+  Host down on live-test-host has RESOLVED: the host is reporting again,
+  after 41s without a report.
+  ```
+
+  The recovery's silence ends at the report that ended it, not at the
+  check that noticed it: that check's value is the time since the report,
+  so it's subtracted (`_silence()` in `notify.py`). A host-down alert closed
+  as not evaluated says it is **not** because the host came back: the host
+  was retired (below) or removed, or the rule was disabled, edited so it no
+  longer covers the host, or deleted.
 - **Measured by the API server's clock**, by when reports arrive, so unlike
   the host's other rules this one works even if the host's own clock is
   wrong.
@@ -1114,6 +1141,7 @@ half-applied. To add one, create the next numbered file, e.g.
 | Task | File(s) |
 | --- | --- |
 | ALERT-06 host-down alerts | `migrations/007_host_down_rules.sql`, `pulse_ingest/schemas.py` (`host_down` kind, `_host_down_defaults`, `_check_kind`), `pulse_ingest/store.py` (`host_down_series`, `RETIRED_AFTER_SECONDS`, `_RULE_SERIES_QUERY`), `pulse_ingest/alerts.py` (`_evaluate`, `RuleEvaluator.evaluate_once`), `tests/test_alerts.py`, `tests/test_alert_store.py`, `tests/test_schemas.py`, `tests/test_rule_endpoints.py` |
+| ALERT-07 host-down notifications (API side) | `pulse_ingest/notify.py` (`describe`, `_condition`, `_silence`), `tests/test_notify.py`; UI in `dashboard/` |
 
 ## Task mapping (Week 12)
 

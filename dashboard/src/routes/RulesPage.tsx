@@ -27,6 +27,12 @@ const FIELD_LABELS: Record<string, string> = {
   baseline_seconds: "Baseline window",
 };
 
+/** The form calls a host-down rule's threshold "Silent for". */
+function fieldLabel(field: string, input: AlertRuleInput): string {
+  if (field === "threshold" && input.kind === "host_down") return "Silent for";
+  return FIELD_LABELS[field] ?? field;
+}
+
 function messageFor(error: unknown): string {
   return error instanceof ApiError ? error.message : "Could not reach the ingestion API.";
 }
@@ -63,7 +69,7 @@ export function RulesPage() {
       }
     } catch (error: unknown) {
       if (error instanceof RuleValidationError && error.errors.length > 0) {
-        return error.errors.map((e) => `${FIELD_LABELS[e.field] ?? e.field}: ${e.message}`);
+        return error.errors.map((e) => `${fieldLabel(e.field, input)}: ${e.message}`);
       }
       return [messageFor(error)];
     }

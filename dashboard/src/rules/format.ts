@@ -11,11 +11,13 @@ export function formatDuration(seconds: number): string {
 }
 
 /** "cpu.usage > 80 for 5m", or without "for ..." when it fires on the first
- * sample. An anomaly rule reads "cpu.usage > baseline + 3σ (1h window) for 1m",
- * the same as the API's notifications. */
+ * sample. An anomaly rule reads "cpu.usage > baseline + 3σ (1h window) for 1m"
+ * and a host-down rule "no report for 2m", the same as the API's
+ * notifications. */
 export function describeCondition(
   rule: Pick<AlertRule, "metric_name" | "operator" | "threshold" | "duration_seconds" | "kind" | "baseline_seconds">,
 ): string {
+  if (rule.kind === "host_down") return `no report for ${formatDuration(Math.round(rule.threshold))}`;
   let condition = `${rule.metric_name} ${rule.operator} ${rule.threshold}`;
   if (rule.kind === "anomaly") {
     const sign = rule.threshold > 0 ? "+" : "-";

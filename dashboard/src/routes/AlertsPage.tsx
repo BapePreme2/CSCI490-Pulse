@@ -9,6 +9,7 @@ import {
   firingSeconds,
   formatAlertValue,
   formatBaseline,
+  silenceSeconds,
 } from "../alerts/format";
 import { formatRelativeTime } from "../metrics/format";
 import { describeCondition, formatDuration } from "../rules/format";
@@ -188,6 +189,7 @@ const VALUE_LABELS = { firing: "Latest value", recovered: "Value when resolved",
 function AlertCard({ alert, now }: { alert: Alert; now: number }) {
   const outcome = alertOutcome(alert);
   const firing = outcome === "firing";
+  const hostDown = alert.kind === "host_down";
   const baseline = formatBaseline(alert);
 
   return (
@@ -204,16 +206,39 @@ function AlertCard({ alert, now }: { alert: Alert; now: number }) {
         {alert.rule_id === null && <span className="alert-card-muted"> · rule since deleted</span>}
       </p>
       <dl className="alert-card-facts">
-        <div className="alert-card-fact--wide">
-          <dt>Series</dt>
-          <dd>
-            <code>{describeSeries(alert)}</code>
-          </dd>
-        </div>
-        <div>
-          <dt>{VALUE_LABELS[outcome]}</dt>
-          <dd>{formatAlertValue(alert.last_value, alert.unit)}</dd>
-        </div>
+        {hostDown ? (
+          // Its series is always host.silence and its value a number of
+          // seconds, so say when the host went quiet and for how long.
+          <>
+            <div>
+              <dt>Went silent</dt>
+              <dd>
+                <Timestamp epoch={alert.pending_since} now={now} />
+              </dd>
+            </div>
+            <div>
+              <dt>Silent for</dt>
+              <dd>
+                {outcome === "not_evaluated" && "at least "}
+                {formatDuration(silenceSeconds(alert, now))}
+                {firing && " so far"}
+              </dd>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="alert-card-fact--wide">
+              <dt>Series</dt>
+              <dd>
+                <code>{describeSeries(alert)}</code>
+              </dd>
+            </div>
+            <div>
+              <dt>{VALUE_LABELS[outcome]}</dt>
+              <dd>{formatAlertValue(alert.last_value, alert.unit)}</dd>
+            </div>
+          </>
+        )}
         {baseline !== null && (
           <div>
             <dt>Baseline</dt>
@@ -242,7 +267,13 @@ function AlertCard({ alert, now }: { alert: Alert; now: number }) {
           </dd>
         </div>
       </dl>
-      {outcome === "not_evaluated" && (
+      {outcome === "not_evaluated" && hostDown && (
+        <p className="alert-card-note">
+          Closed because Pulse stopped watching the host, not because it started reporting again: it was silent
+          for over 7 days or was removed, or the rule was disabled, changed, or deleted.
+        </p>
+      )}
+      {outcome === "not_evaluated" && !hostDown && (
         <p className="alert-card-note">
           Closed because Pulse stopped evaluating it, not because the value recovered: the host stopped
           reporting this metric, or the rule was disabled, changed, or deleted.

@@ -711,3 +711,86 @@ def test_slack_message_for_an_anomaly_alert_includes_the_baseline():
 
     assert {"type": "mrkdwn", "text": "*Baseline*\n22.4 ± 6.1 percent"} in fields
     assert {"type": "mrkdwn", "text": "*Condition*\ncpu.usage &gt; baseline + 3σ (1h window) for 1m"} in fields
+
+
+# --- host-down alerts (ALERT-07) ---
+
+
+def host_down(**overrides):
+    # A rule watching for 2 minutes of silence, firing on a host last heard
+    # from 2 minutes before.
+    fields = dict(
+        kind="host_down", rule_name="Host down", metric_name="host.silence", unit="seconds", tags={},
+        operator=">=", threshold=120.0, duration_seconds=0, pending_since=FIRED_AT - 120, last_value=120.0,
+    )
+    fields.update(overrides)
+    return fields
+
+
+def host_closed(reason, after_seconds, last_value):
+    """A host-down alert resolved `after_seconds` after it fired, its last
+    check having measured `last_value` seconds of silence."""
+    change = resolved(reason, after_seconds=after_seconds, **host_down())
+    return AlertChange(change.kind, change.before, replace(change.after, last_value=last_value))
+
+
+def test_fired_host_down_email_says_how_long_the_host_has_been_silent():
+    m = build_email(AlertChange("fired", None, firing_alert(**host_down())), config(), FIRED_AT)
+
+    assert m["Subject"] == "[Pulse] FIRING: Host down on web-1"
+    assert body(m) == (
+        "Host down is FIRING: web-1 has not reported for 2m.\n"
+        "\n"
+        "  Silent for:  2m\n"
+        "  Condition:   no report for 2m\n"
+        "  Went silent: 2026-10-19 08:51:20 UTC\n"
+        "  Fired at:    2026-10-19 08:53:20 UTC\n"
+        "\n"
+        "Alert #12, rule #3.\n"
+    )
+
+
+def test_recovered_host_down_email_says_the_host_is_back_and_how_long_it_was_silent():
+    # Its last check, 45s after it fired, found the host had reported 5s
+    # before: silent from 120s before firing until 40s after.
+    text = body(build_email(host_closed("recovered", after_seconds=45, last_value=5.0), config(), FIRED_AT + 45))
+
+    assert " ".join(text.split()).startswith(
+        "Host down on web-1 has RESOLVED: the host is reporting again, after 2m 40s without a report. "
+    )
+    assert "  Silent for:  2m 40s\n" in text
+    assert "  Resolved at: 2026-10-19 08:54:05 UTC\n" in text
+    assert "  Firing for:  45s\n" in text
+    assert "host.silence" not in text and "threshold" not in text
+
+
+def test_not_evaluated_host_down_email_says_the_host_did_not_come_back():
+    text = " ".join(body(build_email(host_closed("not_evaluated", 30, 150.0), config(), FIRED_AT + 30)).split())
+
+    assert "stopped watching the host, NOT because it started reporting again" in text
+    assert "silent for over 7 days or was removed, or the rule was disabled" in text
+    assert "Silent for: at least 2m 30s" in text
+
+
+def test_host_down_slack_message():
+    m = build_slack_message(AlertChange("fired", None, firing_alert(**host_down())))
+
+    assert m["text"] == "[Pulse] FIRING: Host down on web-1"
+    (attachment,) = m["attachments"]
+    assert attachment["color"] == "#dc2626"
+    assert attachment["blocks"][0]["text"]["text"] == "Host down is FIRING: web-1 has not reported for 2m."
+    assert fields(m) == [
+        "*Silent for*\n2m",
+        "*Condition*\nno report for 2m",
+        "*Went silent*\n2026-10-19 08:51:20 UTC",
+        "*Fired at*\n2026-10-19 08:53:20 UTC",
+    ]
+
+
+def test_silence_rounds_to_whole_seconds_and_long_silences_read_in_hours():
+    text = body(build_email(AlertChange("fired", None, firing_alert(**host_down(
+        threshold=3600.0, pending_since=FIRED_AT - 5400.4, last_value=5400.4,
+    ))), config(), FIRED_AT))
+
+    assert text.startswith("Host down is FIRING: web-1 has not reported for 1h 30m.\n")
+    assert "  Condition:   no report for 1h\n" in text

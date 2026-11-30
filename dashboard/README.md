@@ -109,7 +109,10 @@ npm run build
   tag filter rows (each "equals" a value or "must be absent"), and enabled.
   Mistakes it can catch itself are shown without calling the API; the API's
   own `422` field errors are shown the same way, labelled with the form's
-  field names (e.g. "Hosts: Unknown host: ghost").
+  field names (e.g. "Hosts: Unknown host: ghost"). The **Host down** type
+  hides the metric, operator, duration, and tag filter, and asks only for
+  the seconds of silence (30-86400), with a "Fires after 1m without a
+  report" hint.
 - `src/rules/form.ts` -- converts between the form's text fields and the
   API's `AlertRuleInput` (`formFromRule`, `inputFromForm`), including the
   tag filter rows <-> `{"core": null, "mount": "/"}`. Pure functions, so the
@@ -129,7 +132,8 @@ npm run build
   when it fired and resolved ("5m ago", exact time on hover), and how long
   it fired. A still-firing alert's duration reads "so far" and ticks up on
   every poll. A no-longer-evaluated alert says plainly that it did **not**
-  recover. Above the list: how many alerts are firing now, a state filter
+  recover. A host-down alert shows when the host went silent and for how
+  long instead of a series and value. Above the list: how many alerts are firing now, a state filter
   (All / Firing / Resolved) and a host picker. The filters live in the URL
   (`/alerts?state=firing&host=web-1`), so a filtered view can be linked to
   and the back button undoes a change; changing one starts again from a
@@ -138,8 +142,9 @@ npm run build
   pattern. "Show more" asks for 100 more at a time, up to the API's cap of
   1000.
 - `src/alerts/format.ts` -- `alertOutcome` (firing / recovered /
-  not_evaluated), `firingSeconds`, `describeSeries` (`cpu.usage{core=0}`,
-  the notifications' format), and `formatAlertValue`.
+  not_evaluated), `firingSeconds`, `silenceSeconds` (a host-down alert's
+  silence), `describeSeries` (`cpu.usage{core=0}`, the notifications'
+  format), and `formatAlertValue`.
 - `src/api/client.ts` also has `fetchAlerts({host, state, limit})`, which
   returns the whole response (`alerts`, `has_more`, `firing_count`).
 
@@ -288,3 +293,24 @@ quietly turn it into a threshold rule (which the form, written before rule
 kinds existed, would otherwise have done). Checked in headless Chromium
 against the real API: creating an anomaly rule from the form, the rule list,
 and an anomaly alert's card with its baseline.
+
+## Task mapping (Week 15)
+
+| Task | File(s) |
+| --- | --- |
+| ALERT-07 host-down rules and alerts in the UI | `src/components/RuleForm.tsx` (Host down type, Silent for field), `src/rules/form.ts` (`hostDownInputFromForm`, `HOST_DOWN_METRIC`, limits), `src/rules/format.ts` (`describeCondition`), `src/alerts/format.ts` (`silenceSeconds`), `src/routes/AlertsPage.tsx` (Went silent / Silent for), `src/routes/RulesPage.tsx` (`fieldLabel`), `src/api/types.ts` (`RuleKind`); API side in `ingest/` |
+
+A host-down rule is only a name, a number of seconds of silence, and the
+hosts it covers: the API fixes the rest (`host.silence >= N`, no duration,
+no tag filter), so the form hides those fields and sends the fixed values
+whatever they held before the type was switched. Editing one keeps the
+hidden fields at the form's defaults, so switching it to a threshold rule
+starts from a blank metric rather than `host.silence`. On the alert history
+a host-down alert shows **Went silent** (its last report) and **Silent for**
+("41s so far" while firing; for a recovered alert, up to the report that
+ended the silence; "at least ..." for one closed as no longer evaluated),
+the same figures as its email. Checked in headless Chromium against the
+real API, an agent, and a local SMTP server: creating the rule from the
+form, its card (`no report for 30s`), and its alert firing and then
+resolving after the agent was stopped and restarted. The dashboard and the
+email agreed the host was silent for 41s.

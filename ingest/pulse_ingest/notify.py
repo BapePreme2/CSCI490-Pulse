@@ -23,7 +23,7 @@ from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
 
 from pulse_ingest.alerts import series_label
-from pulse_ingest.store import Alert, AlertChange
+from pulse_ingest.store import RETIRED_AFTER_SECONDS, Alert, AlertChange
 
 logger = logging.getLogger(__name__)
 
@@ -164,17 +164,32 @@ def describe(change: AlertChange) -> Notice:
     """The notice for a `fired` or `resolved` change (after it's stored, so
     the alert has its id)."""
     a = change.after
+    host_down = a.kind == "host_down"
     outcome: AlertOutcome
     if change.kind == "fired":
-        outcome, status, summary = "firing", "FIRING", f"{a.rule_name} is FIRING on {a.hostname}."
+        outcome, status = "firing", "FIRING"
+        summary = (
+            f"{a.rule_name} is FIRING: {a.hostname} has not reported for {_duration(a.last_value)}."
+            if host_down
+            else f"{a.rule_name} is FIRING on {a.hostname}."
+        )
     elif a.resolve_reason == "recovered":
         outcome, status = "recovered", "RESOLVED"
-        back = (
-            f"the value is back within {_number(abs(a.threshold))}σ of its baseline"
-            if a.kind == "anomaly"
-            else "the value is back within the threshold"
-        )
+        if host_down:
+            back = f"the host is reporting again, after {_duration(_silence(a))} without a report"
+        elif a.kind == "anomaly":
+            back = f"the value is back within {_number(abs(a.threshold))}σ of its baseline"
+        else:
+            back = "the value is back within the threshold"
         summary = f"{a.rule_name} on {a.hostname} has RESOLVED: {back}."
+    elif host_down:
+        outcome, status = "not_evaluated", "RESOLVED (no longer evaluated)"
+        summary = (
+            f"{a.rule_name} on {a.hostname} was closed because Pulse stopped watching the host, "
+            "NOT because it started reporting again. Either it has been silent for over "
+            f"{RETIRED_AFTER_SECONDS // 86400} days or was removed, or the rule was disabled, "
+            "edited so it no longer covers this host, or deleted."
+        )
     else:
         # Closing an alert because nothing evaluates it any more is not the
         # same as the problem going away, and the notice has to say so.
@@ -190,15 +205,26 @@ def describe(change: AlertChange) -> Notice:
     # which can't go in an email header.
     subject = " ".join(f"[Pulse] {status}: {a.rule_name} on {a.hostname}{scope}".split())
 
-    value_label = "Value" if outcome != "not_evaluated" else "Last value seen"
-    details = [
-        ("Series", series_label(a)),
-        (value_label, f"{_number(a.last_value)} {a.unit}"),
-        ("Condition", _condition(a)),
-        *_baseline_details(a),
-        ("Breaching since", _time(a.pending_since)),
-        ("Fired at", _time(a.fired_at)),
-    ]
+    if host_down:
+        # The series is always host.silence and the value is a duration, so
+        # say how long the host has been quiet, and since when, instead.
+        silence = _duration(_silence(a))
+        details = [
+            ("Silent for", f"at least {silence}" if outcome == "not_evaluated" else silence),
+            ("Condition", _condition(a)),
+            ("Went silent", _time(a.pending_since)),
+            ("Fired at", _time(a.fired_at)),
+        ]
+    else:
+        value_label = "Value" if outcome != "not_evaluated" else "Last value seen"
+        details = [
+            ("Series", series_label(a)),
+            (value_label, f"{_number(a.last_value)} {a.unit}"),
+            ("Condition", _condition(a)),
+            *_baseline_details(a),
+            ("Breaching since", _time(a.pending_since)),
+            ("Fired at", _time(a.fired_at)),
+        ]
     if change.kind == "resolved":
         details += [("Resolved at", _time(a.resolved_at)), ("Firing for", _duration(a.resolved_at - a.fired_at))]
     rule = f"rule #{a.rule_id}" if a.rule_id is not None else "rule since deleted"
@@ -279,8 +305,11 @@ def _mrkdwn(text: str, limit: int) -> dict[str, str]:
 
 
 def _condition(a: Alert) -> str:
-    """Like the dashboard's describeCondition: "disk.usage > 90 for 5m", or
-    "cpu.usage > baseline + 3σ (1h window) for 1m" for an anomaly rule."""
+    """Like the dashboard's describeCondition: "disk.usage > 90 for 5m",
+    "cpu.usage > baseline + 3σ (1h window) for 1m" for an anomaly rule, or
+    "no report for 2m" for a host-down rule."""
+    if a.kind == "host_down":
+        return f"no report for {_duration(a.threshold)}"
     if a.kind == "anomaly":
         sign = "+" if a.threshold > 0 else "-"
         condition = (
@@ -290,6 +319,18 @@ def _condition(a: Alert) -> str:
     else:
         condition = f"{a.metric_name} {a.operator} {_number(a.threshold)}"
     return f"{condition} for {_duration(a.duration_seconds)}" if a.duration_seconds > 0 else condition
+
+
+def _silence(a: Alert) -> float:
+    """How long a host-down alert's host went without reporting. Its value
+    is the silence at its last check: how long so far while it fires, and
+    at least that long once it's no longer evaluated. Once it recovered,
+    that last check measured the time since the report that ended the
+    silence, so the silence ran from the last report before it
+    (pending_since) to resolved_at minus that."""
+    if a.state == "resolved" and a.resolve_reason == "recovered":
+        return max(0.0, a.resolved_at - a.last_value - a.pending_since)
+    return a.last_value
 
 
 def _baseline_details(a: Alert) -> list[tuple[str, str]]:
