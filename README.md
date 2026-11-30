@@ -43,10 +43,11 @@ sets those up. `--no-fleet` skips the containers.
   written in one transaction, idempotently, so retried batches are stored
   once.
 - **Alerts** on threshold rules ("`cpu.usage > 80` for 5 minutes",
-  per host or fleet-wide, filtered by tags) and anomaly rules ("more than
-  3σ above this series' own baseline"), each series judged on its own,
-  through an OK → Pending → Firing → Resolved state machine kept in
-  Postgres so restarts don't re-fire anything.
+  per host or fleet-wide, filtered by tags), anomaly rules ("more than
+  3σ above this series' own baseline"), and host-down rules ("no report
+  from a host for 2 minutes"). Each series is judged on its own, through an
+  OK → Pending → Firing → Resolved state machine kept in Postgres so
+  restarts don't re-fire anything.
 - **Notifies** by email and Slack on fire and resolve, and says plainly when
   an alert closed because data stopped arriving rather than because the
   value recovered.

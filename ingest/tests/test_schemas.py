@@ -1,7 +1,8 @@
 import pytest
 from pydantic import ValidationError
 
-from pulse_ingest.schemas import AlertRuleIn, MetricBatch, MetricIn
+from pulse_ingest.schemas import MIN_HOST_DOWN_SECONDS, AlertRuleIn, MetricBatch, MetricIn
+from pulse_ingest.store import STALE_AFTER_SECONDS
 
 
 def valid_metric(**overrides):
@@ -202,3 +203,47 @@ def test_threshold_rule_rejects_a_baseline():
 def test_rejects_an_unknown_rule_kind():
     with pytest.raises(ValidationError):
         AlertRuleIn(**valid_rule(kind="forecast"))
+
+
+# --- host-down rules (ALERT-06) ---
+
+
+def host_down_rule(**overrides):
+    return {"name": "Host down", "kind": "host_down", "threshold": 60, **overrides}
+
+
+def test_host_down_rule_needs_only_a_name_and_threshold():
+    rule = AlertRuleIn(**host_down_rule())
+
+    assert (rule.metric_name, rule.operator, rule.threshold, rule.duration_seconds) == ("host.silence", ">=", 60, 0)
+    assert (rule.host, rule.tag_filter, rule.baseline_seconds, rule.enabled) == (None, {}, None, True)
+
+
+def test_host_down_rule_accepts_its_fixed_fields_sent_back_whole():
+    # How the dashboard sends a rule when saving an edit.
+    rule = AlertRuleIn(
+        **host_down_rule(metric_name="host.silence", operator=">=", duration_seconds=0, tag_filter={}, host="web-1")
+    )
+
+    assert (rule.metric_name, rule.host) == ("host.silence", "web-1")
+
+
+@pytest.mark.parametrize(
+    "override, message",
+    [
+        ({"metric_name": "cpu.usage"}, "always watches host.silence"),
+        ({"operator": ">"}, "always uses >="),
+        ({"duration_seconds": 60}, "no duration_seconds"),
+        ({"tag_filter": {"core": None}}, "no tag_filter"),
+        ({"baseline_seconds": 600}, "only applies to anomaly rules"),
+        ({"threshold": 29}, "seconds of silence, 30-86400"),
+        ({"threshold": 86401}, "seconds of silence, 30-86400"),
+    ],
+)
+def test_host_down_rule_rejects_what_it_cannot_use(override, message):
+    with pytest.raises(ValidationError, match=message):
+        AlertRuleIn(**host_down_rule(**override))
+
+
+def test_host_down_minimum_is_the_silence_that_marks_a_host_offline():
+    assert MIN_HOST_DOWN_SECONDS == STALE_AFTER_SECONDS

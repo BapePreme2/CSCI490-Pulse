@@ -335,7 +335,7 @@ by `AlertRuleIn` (`pulse_ingest/schemas.py`).
 | `duration_seconds` | How long the condition must hold before the rule fires. `0` fires on the first breaching sample. 0-86400. |
 | `host` | A hostname, or `null` for fleet-wide. Stored as `host_id`, so deleting a host deletes its own rules but not fleet-wide ones. |
 | `tag_filter` | Narrows which series the rule watches (see below). Defaults to `{}`, every series of that metric. |
-| `kind` | `threshold` (the default, everything in this section) or `anomaly` (see [Anomaly rules](#anomaly-rules-anom-02)). |
+| `kind` | `threshold` (the default, everything in this section), `anomaly` (see [Anomaly rules](#anomaly-rules-anom-02)), or `host_down` (see [Host-down rules](#host-down-rules-alert-06)). |
 | `baseline_seconds` | Anomaly rules only: the baseline window, 60-86400, default 3600. Must be absent for threshold rules. |
 
 **Each series is evaluated on its own.** A rule watches every series
@@ -408,7 +408,8 @@ offline between reports.
 **Only recent series count.** A series is evaluated only if its latest
 sample is within the last 30s. Without that, a host that died mid-spike
 would be judged on its last value forever. A series with no recent sample is
-left out of the cycle entirely, so it is neither breaching nor OK.
+left out of the cycle entirely, so it is neither breaching nor OK. Silence
+itself is what [host-down rules](#host-down-rules-alert-06) watch.
 
 Operational notes:
 
@@ -858,6 +859,54 @@ seconds. That's fine at this project's scale; at 24h it's about 8,700, and a
 fleet-wide rule on a per-core metric multiplies that by every core of every
 host.
 
+## Host-down rules (ALERT-06)
+
+Every other rule judges samples a host sends, so none of them can notice a
+host that sends nothing: when a host goes quiet its series simply stop being
+evaluated, and an alert already firing on it closes as not evaluated. A
+host-down rule fires on the silence itself.
+
+```json
+{"name": "Host down", "kind": "host_down", "threshold": 120}
+```
+
+fires once a host has been silent for 2 minutes, on every host (fleet-wide)
+or only the one named in `host`.
+
+- **The value is the silence.** Each cycle the evaluator works out, for
+  every host a host-down rule watches, the whole seconds since the API last
+  heard from it (`hosts.last_seen_at`, the timestamp that marks a host
+  offline), and calls that `host.silence` (`host_down_series()` in
+  `store.py`). So the rule above is stored as `host.silence >= 120`, and its
+  alerts carry the silence as their value, in `seconds`, through the
+  history and notifications like any other alert.
+- **Only `name`, `threshold`, `host`, and `enabled` are yours to set.** The
+  API fills in `metric_name` `host.silence`, `operator` `>=`,
+  `duration_seconds` 0 and no `tag_filter`, and rejects any other value for
+  them. Sending them back unchanged, as the dashboard does when editing a
+  rule, is fine. `migrations/007_host_down_rules.sql` enforces the same in
+  the database.
+- **Threshold 30-86400 seconds.** 30 is the silence that marks a host
+  offline (`STALE_AFTER_SECONDS`); anything shorter would catch healthy
+  hosts between reports. There's no separate duration because the
+  threshold already is one: the alert fires as soon as it's crossed, with no
+  pending stage, and its "breaching since" is the host's last report.
+- **Resolves as recovered** on the first cycle after the host reports again.
+- **Measured by the API server's clock**, by when reports arrive, so unlike
+  the host's other rules this one works even if the host's own clock is
+  wrong.
+- **Not while catching up.** For the first 90 seconds after the API starts
+  or the database comes back (`CATCH_UP_SECONDS`), host-down rules aren't
+  evaluated, since every host looks silent while the API itself couldn't
+  take reports. Their open alerts are held meanwhile, like other enabled
+  rules' alerts, rather than resolved.
+- **Retired after a week.** A host silent for more than 7 days
+  (`RETIRED_AFTER_SECONDS` in `store.py`) is no longer watched, and an alert
+  still firing on it closes as not evaluated. Hosts are only removed by
+  hand (a SQL delete, see the run-book), so without a cut-off every machine
+  switched off for good and never removed would keep an alert firing
+  forever.
+
 ## Anomaly markers (DASH-10)
 
 The dashboard marks unusual samples on its history charts. Which ones is
@@ -1059,6 +1108,12 @@ half-applied. To add one, create the next numbered file, e.g.
 | ANOM-01 rolling mean / std-dev baseline per series | `pulse_ingest/anomaly.py` (`rolling_baseline`), `pulse_ingest/app.py` (`GET /hosts/{host}/metrics/{name}/baseline`, `_time_range`), `tests/test_anomaly.py`, `tests/test_dashboard_endpoints.py`, `tests/fakes.py` |
 | ANOM-02 anomaly rule type | `migrations/005_anomaly_rules.sql`, `pulse_ingest/schemas.py` (`kind`, `baseline_seconds`), `pulse_ingest/anomaly.py` (`baseline`, `spread`, `deviation`), `pulse_ingest/alerts.py` (`_evaluate`, `Evaluation.against`, `plan_transitions`), `pulse_ingest/store.py`, `pulse_ingest/notify.py` (`_condition`, `_baseline_details`), `pulse_ingest/app.py`, `tests/test_alerts.py`, `tests/test_anomaly.py`, `tests/test_schemas.py`, `tests/test_migrate.py`, `tests/test_alert_queries.py`, `tests/test_alert_store.py`, `tests/test_rule_store.py`, `tests/test_rule_endpoints.py`, `tests/test_notify.py`; UI in `dashboard/` |
 | DASH-10 anomaly markers (API side) | `pulse_ingest/anomaly.py` (`find_anomalies`, `Anomaly`, `DEFAULT_SIGMA`), `pulse_ingest/app.py` (`GET /hosts/{host}/metrics/{name}/anomalies`, `_baselines`, `_anomaly_dict`), `tests/test_anomaly.py`, `tests/test_dashboard_endpoints.py`; UI in `dashboard/` |
+
+## Task mapping (Week 15)
+
+| Task | File(s) |
+| --- | --- |
+| ALERT-06 host-down alerts | `migrations/007_host_down_rules.sql`, `pulse_ingest/schemas.py` (`host_down` kind, `_host_down_defaults`, `_check_kind`), `pulse_ingest/store.py` (`host_down_series`, `RETIRED_AFTER_SECONDS`, `_RULE_SERIES_QUERY`), `pulse_ingest/alerts.py` (`_evaluate`, `RuleEvaluator.evaluate_once`), `tests/test_alerts.py`, `tests/test_alert_store.py`, `tests/test_schemas.py`, `tests/test_rule_endpoints.py` |
 
 ## Task mapping (Week 12)
 

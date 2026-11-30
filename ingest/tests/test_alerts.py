@@ -8,7 +8,7 @@ import pytest
 
 from pulse_ingest.alerts import CATCH_UP_SECONDS, OPERATORS, AlertTracker, RuleEvaluator, evaluate, plan_transitions
 from pulse_ingest.schemas import Operator
-from pulse_ingest.store import STALE_AFTER_SECONDS, Alert, HistoryPoint, RuleSeries
+from pulse_ingest.store import STALE_AFTER_SECONDS, Alert, HistoryPoint, RuleSeries, host_down_series
 
 NOW = 1789419042.0
 
@@ -47,11 +47,20 @@ def verdict(series, max_gap=STALE_AFTER_SECONDS):
     return e
 
 
+def silent_host(silence, threshold=60.0, rule_id=2, hostname="web-1", now=NOW):
+    """A host-down rule's series for a host last heard from `silence` seconds
+    before `now`."""
+    return host_down_series(rule_id, "Host down", "host.silence", ">=", threshold, 0, 7, hostname, now - silence, now)
+
+
 class FakeAlertStore:
-    def __init__(self, series=(), errors=()):
+    def __init__(self, series=(), errors=(), host_series=()):
         self.series = list(series)
         self.errors = list(errors)
+        self.host_series = list(host_series)
         self.calls = []
+        # The `now` of each host_down_series call.
+        self.host_calls = []
         self.called = threading.Event()
 
     def rule_series(self, since, padding):
@@ -60,6 +69,10 @@ class FakeAlertStore:
         if self.errors:
             raise self.errors.pop(0)
         return self.series
+
+    def host_down_series(self, now):
+        self.host_calls.append(now)
+        return self.host_series
 
 
 def test_operators_match_the_schema():
@@ -188,6 +201,45 @@ def test_a_database_outage_starts_catching_up_again():
     # The window restarts at the first cycle after the outage (100), and
     # lasts the usual CATCH_UP_SECONDS from there.
     assert flags[:2] == [(100, True), (200, False)]
+
+
+def test_host_down_series_is_whole_seconds_of_silence_and_never_negative():
+    def silence(last_seen):
+        return host_down_series(2, "Host down", "host.silence", ">=", 60.0, 0, 7, "web-1", last_seen, NOW).points
+
+    assert silence(NOW - 95.4) == [HistoryPoint(timestamp=NOW, value=95.0)]
+    # The database's clock a little ahead of the evaluator's.
+    assert silence(NOW + 0.3) == [HistoryPoint(timestamp=NOW, value=0.0)]
+
+
+@pytest.mark.parametrize("silence, breaching", [(0, False), (59, False), (60, True), (3600, True)])
+def test_a_host_is_down_once_silent_for_the_threshold(silence, breaching):
+    e = verdict(silent_host(silence, threshold=60.0))
+
+    assert (e.breaching, e.sustained) == (breaching, breaching)
+
+
+def test_a_down_host_has_been_breaching_since_its_last_report():
+    e = verdict(silent_host(95.0))
+
+    assert e.breaching_since == NOW - 95
+
+
+def test_host_down_rules_are_evaluated_once_caught_up_and_not_before():
+    store = FakeAlertStore([rule_series(95.0)], host_series=[silent_host(95.0)])
+    clock = [NOW]
+    handled = []
+    evaluator = RuleEvaluator(store, lambda *args: handled.append(args), clock=lambda: clock[0])
+
+    # Catching up: a host may only look silent because the API was down.
+    first = evaluator.evaluate_once()
+    clock[0] = NOW + CATCH_UP_SECONDS
+    second = evaluator.evaluate_once()
+
+    assert store.host_calls == [NOW + CATCH_UP_SECONDS]
+    assert [e.series.kind for e in first] == ["threshold"]
+    assert [e.series.kind for e in second] == ["threshold", "host_down"]
+    assert [catching_up for _, _, catching_up in handled] == [True, False]
 
 
 def test_rejects_non_positive_interval():
@@ -390,6 +442,39 @@ def test_alerts_whose_rule_was_deleted_are_all_closed_even_on_the_same_series():
     changes = step([firing, pending, other_firing])
 
     assert sorted((c.before.id, c.kind) for c in changes) == [(1, "resolved"), (2, "cancelled"), (3, "resolved")]
+
+
+def host_down_alert(**overrides):
+    fields = dict(state="firing", alert_id=9, rule_id=2, pending_since=NOW - 95, fired_at=NOW)
+    fields.update(overrides)
+    return replace(
+        alert(**fields),
+        rule_name="Host down", metric_name="host.silence", operator=">=", threshold=60.0,
+        duration_seconds=0, unit="seconds", tags={}, kind="host_down", last_value=95.0,
+    )
+
+
+def test_a_host_down_alert_fires_at_once_dated_from_the_last_report():
+    (change,) = step([], silent_host(95.0, now=LATER))
+
+    assert change.kind == "fired"
+    a = change.after
+    assert (a.state, a.pending_since, a.fired_at, a.last_value) == ("firing", LATER - 95, LATER, 95.0)
+    assert (a.kind, a.metric_name, a.unit, a.tags, a.duration_seconds) == ("host_down", "host.silence", "seconds", {}, 0)
+
+
+def test_a_host_down_alert_tracks_the_silence_while_the_host_stays_down():
+    (change,) = step([host_down_alert()], silent_host(105.0, now=LATER))
+
+    assert change.kind == "updated"
+    assert (change.after.state, change.after.last_value) == ("firing", 105.0)
+
+
+def test_a_host_down_alert_resolves_as_recovered_when_the_host_reports_again():
+    (change,) = step([host_down_alert()], silent_host(4.0, now=LATER))
+
+    assert change.kind == "resolved"
+    assert (change.after.resolve_reason, change.after.resolved_at, change.after.last_value) == ("recovered", LATER, 4.0)
 
 
 def test_each_series_has_its_own_alert():

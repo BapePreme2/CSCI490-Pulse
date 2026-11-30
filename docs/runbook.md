@@ -227,6 +227,11 @@ The API hasn't received a report from it in 30 seconds.
 4. **Is `interval_seconds` above 30?** Then the host is offline between
    every pair of reports. Lower it.
 
+A host-down rule (`"kind": "host_down"`) turns this into an alert: it fires
+once a host has been silent for the rule's threshold (at least 30 seconds)
+and resolves when the host reports again. It waits 90 seconds after the API
+restarts before judging any host, so a restart doesn't fire it.
+
 ### The API answers 503, or logs "database unavailable"
 
 Postgres is unreachable.

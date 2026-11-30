@@ -13,8 +13,16 @@ DEFAULT_BASELINE_SECONDS = 3600
 MIN_BASELINE_SECONDS = 60
 MAX_BASELINE_SECONDS = 86400
 
+# Host-down rules (ALERT-06) watch the seconds since a host last reported,
+# which the evaluator works out itself (see migrations/007_host_down_rules.sql).
+HOST_DOWN_METRIC = "host.silence"
+HOST_DOWN_OPERATOR = ">="
+# The silence that marks a host offline, store.STALE_AFTER_SECONDS (not
+# imported: store imports this module).
+MIN_HOST_DOWN_SECONDS = 30
+
 Operator = Literal[">", ">=", "<", "<="]
-RuleKind = Literal["threshold", "anomaly"]
+RuleKind = Literal["threshold", "anomaly", "host_down"]
 
 
 def _reject_nul(value: str) -> str:
@@ -74,7 +82,9 @@ class AlertRuleIn(BaseModel):
     `anomaly` rule compares how many standard deviations each sample is from
     the series' rolling baseline over the trailing `baseline_seconds`:
     `>` with threshold 3 is "more than 3 sigma above", `<` with -3 "more than
-    3 sigma below".
+    3 sigma below". A `host_down` rule fires once a host has been silent for
+    `threshold` seconds; it takes only a name, threshold, host, and enabled,
+    and fills in the rest (host.silence >= threshold, no duration or filter).
 
     Mirrors the `alert_rules` table, except `host` is a hostname (None means
     fleet-wide) rather than a `hosts.id`.
@@ -116,11 +126,39 @@ class AlertRuleIn(BaseModel):
                 _reject_nul(val)
         return tags
 
+    @model_validator(mode="before")
+    @classmethod
+    def _host_down_defaults(cls, data):
+        # Every host-down rule watches the same value the same way, so a
+        # client needn't send what it can't choose. Sent anyway (the
+        # dashboard sends a rule back whole when editing it), they must
+        # match; see _check_kind.
+        if isinstance(data, dict) and data.get("kind") == "host_down":
+            data = {"metric_name": HOST_DOWN_METRIC, "operator": HOST_DOWN_OPERATOR, "duration_seconds": 0, **data}
+        return data
+
     @model_validator(mode="after")
     def _check_kind(self) -> AlertRuleIn:
+        if self.kind != "anomaly" and self.baseline_seconds is not None:
+            raise ValueError("baseline_seconds only applies to anomaly rules")
         if self.kind == "threshold":
-            if self.baseline_seconds is not None:
-                raise ValueError("baseline_seconds only applies to anomaly rules")
+            return self
+        if self.kind == "host_down":
+            if self.metric_name != HOST_DOWN_METRIC:
+                raise ValueError(f"a host_down rule always watches {HOST_DOWN_METRIC}; leave metric_name out")
+            if self.operator != HOST_DOWN_OPERATOR:
+                raise ValueError(f"a host_down rule always uses {HOST_DOWN_OPERATOR}; leave operator out")
+            if self.duration_seconds != 0:
+                raise ValueError(
+                    "a host_down rule has no duration_seconds: its threshold is how long the host must be silent"
+                )
+            if self.tag_filter:
+                raise ValueError("a host_down rule watches hosts, not series, so it takes no tag_filter")
+            if not MIN_HOST_DOWN_SECONDS <= self.threshold <= MAX_RULE_DURATION_SECONDS:
+                raise ValueError(
+                    f"a host_down rule's threshold is seconds of silence, "
+                    f"{MIN_HOST_DOWN_SECONDS}-{MAX_RULE_DURATION_SECONDS}"
+                )
             return self
         if self.baseline_seconds is None:
             self.baseline_seconds = DEFAULT_BASELINE_SECONDS

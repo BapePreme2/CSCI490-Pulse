@@ -7,8 +7,8 @@ import pytest
 
 from pulse_ingest.alerts import CATCH_UP_SECONDS, AlertTracker, RuleEvaluator
 from pulse_ingest.migrate import apply_migrations
-from pulse_ingest.schemas import MetricBatch
-from pulse_ingest.store import Alert, AlertChange, AlertHistory, PostgresMetricStore
+from pulse_ingest.schemas import AlertRuleIn, MetricBatch
+from pulse_ingest.store import RETIRED_AFTER_SECONDS, Alert, AlertChange, AlertHistory, PostgresMetricStore
 
 pytestmark = pytest.mark.integration
 
@@ -362,3 +362,141 @@ def test_anomaly_alert_fields_round_trip(store, db_url):
 
     assert opened == applied.after
     assert store.list_alerts(None, None, 10).alerts == [fired]
+
+
+# --- host-down rules (ALERT-06) ---
+
+
+def add_host_down_rule(store, threshold=60, host=None, enabled=True):
+    rule = AlertRuleIn(name="Host down", kind="host_down", threshold=threshold, host=host, enabled=enabled)
+    return store.create_rule(rule).id
+
+
+def last_heard(db_url, offset, host="web-1"):
+    """Set when the API last heard from `host` to TS + offset. Reports set
+    it to the database's real clock, which the tests' clock isn't."""
+    query(db_url, "UPDATE hosts SET last_seen_at = to_timestamp(%s) WHERE hostname = %s RETURNING id", (TS + offset, host))
+
+
+def watched(store, now):
+    return [(s.rule_id, s.hostname, s.points[-1].value) for s in store.host_down_series(now)]
+
+
+def test_a_silent_host_fires_a_host_down_alert_and_resolves_when_it_reports_again(store, db_url):
+    add_host_down_rule(store, threshold=60)
+    report(store, 50.0, TS)
+    last_heard(db_url, 0)
+    clock = Clock(TS)
+    evaluator = RuleEvaluator(store, AlertTracker(store), clock=clock, catch_up=0)
+
+    evaluate_at(evaluator, clock, 59)
+    assert alert_rows(db_url) == []
+
+    evaluate_at(evaluator, clock, 60)
+    assert alert_rows(db_url) == [("firing", TS, TS + 60, None, None, 60.0)]
+
+    evaluate_at(evaluator, clock, 90)
+    assert alert_rows(db_url) == [("firing", TS, TS + 60, None, None, 90.0)]
+
+    last_heard(db_url, 95)
+    evaluate_at(evaluator, clock, 100)
+    assert alert_rows(db_url) == [("resolved", TS, TS + 60, TS + 100, "recovered", 5.0)]
+
+
+def test_host_down_alerts_record_the_rule_and_host(store, db_url):
+    rule_id = add_host_down_rule(store, threshold=30)
+    report(store, 50.0, TS)
+    last_heard(db_url, 0)
+    clock = Clock(TS + 45)
+
+    RuleEvaluator(store, AlertTracker(store), clock=clock, catch_up=0).evaluate_once()
+
+    (a,) = store.open_alerts()
+    assert (a.rule_id, a.hostname, a.kind, a.metric_name, a.operator, a.threshold) == (
+        rule_id, "web-1", "host_down", "host.silence", ">=", 30.0,
+    )
+    assert (a.unit, a.tags, a.duration_seconds, a.last_value) == ("seconds", {}, 0, 45.0)
+
+
+def test_a_fleet_wide_host_down_rule_watches_every_host_and_a_host_rule_only_its_own(store, db_url):
+    report(store, 50.0, TS, host="web-1")
+    report(store, 50.0, TS, host="web-2")
+    last_heard(db_url, 0, host="web-1")
+    last_heard(db_url, -10, host="web-2")
+    fleet = add_host_down_rule(store)
+    own = add_host_down_rule(store, host="web-2")
+
+    assert watched(store, TS + 5) == [(fleet, "web-1", 5.0), (fleet, "web-2", 15.0), (own, "web-2", 15.0)]
+
+
+def test_disabled_host_down_rules_watch_nothing(store, db_url):
+    report(store, 50.0, TS)
+    add_host_down_rule(store, enabled=False)
+
+    assert watched(store, TS) == []
+
+
+def test_a_host_silent_for_over_a_week_is_treated_as_retired(store, db_url):
+    report(store, 50.0, TS, host="old")
+    report(store, 50.0, TS, host="web-1")
+    last_heard(db_url, -RETIRED_AFTER_SECONDS - 1, host="old")
+    last_heard(db_url, -RETIRED_AFTER_SECONDS, host="web-1")
+    rule_id = add_host_down_rule(store)
+
+    assert watched(store, TS) == [(rule_id, "web-1", float(RETIRED_AFTER_SECONDS))]
+
+
+def test_host_down_rules_are_not_matched_against_stored_samples(store, db_url):
+    # Even if an agent sent a metric by that name.
+    store.write_batch(
+        MetricBatch(host="web-1", metrics=[{"name": "host.silence", "unit": "seconds", "value": 999, "timestamp": TS}])
+    )
+    add_host_down_rule(store)
+
+    assert store.rule_series(since=TS - 30, padding=30) == []
+
+
+def test_a_restart_fires_no_host_down_alert_for_silence_the_outage_caused(store, db_url):
+    add_host_down_rule(store, threshold=60)
+    report(store, 50.0, TS)
+    last_heard(db_url, 0)
+    clock = Clock(TS)
+
+    # The API comes back at 100 to a host last heard from at 0; its agent's
+    # buffered reports land at 150, inside the catch-up window.
+    evaluator = restarted_evaluator(store, clock)
+    evaluate_at(evaluator, clock, 100)
+    last_heard(db_url, 150)
+    evaluate_at(evaluator, clock, 100 + CATCH_UP_SECONDS)
+
+    assert alert_rows(db_url) == []
+
+
+def test_a_host_still_silent_after_catching_up_fires(store, db_url):
+    add_host_down_rule(store, threshold=60)
+    report(store, 50.0, TS)
+    last_heard(db_url, 0)
+    clock = Clock(TS)
+
+    evaluator = restarted_evaluator(store, clock)
+    evaluate_at(evaluator, clock, 100)
+    evaluate_at(evaluator, clock, 100 + CATCH_UP_SECONDS)
+
+    assert alert_rows(db_url) == [("firing", TS, TS + 100 + CATCH_UP_SECONDS, None, None, 100 + CATCH_UP_SECONDS)]
+
+
+@pytest.mark.parametrize(
+    "column, value",
+    [("metric_name", "cpu.usage"), ("operator", ">"), ("threshold", 10), ("duration_seconds", 60)],
+)
+def test_the_database_rejects_a_malformed_host_down_rule(db_url, column, value):
+    row = {"metric_name": "host.silence", "operator": ">=", "threshold": 60, "duration_seconds": 0, column: value}
+
+    with pytest.raises(psycopg.errors.CheckViolation):
+        query(
+            db_url,
+            "INSERT INTO alert_rules (name, kind, metric_name, operator, threshold, duration_seconds) "
+            "VALUES ('Host down', 'host_down', %(metric_name)s, %(operator)s, %(threshold)s, %(duration_seconds)s) "
+            "RETURNING id",
+            row,
+        )

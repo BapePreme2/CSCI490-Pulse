@@ -24,6 +24,15 @@ STALE_AFTER_SECONDS = 30
 # any interval up to STALE_AFTER_SECONDS, many times over. A series that
 # stopped longer ago than this (a closed port, an unmounted disk) is left out.
 LATEST_WINDOW_SECONDS = 600
+# A host-down rule (ALERT-06) stops watching a host that has been silent
+# this long: it's taken to be retired rather than down, and any alert still
+# firing on it closes as not evaluated. Without a cut-off, every host that
+# was switched off for good, but never removed by hand (a SQL delete, see
+# docs/runbook.md), would keep an alert firing forever. A week is well past
+# the longest threshold a rule can have (a day, MAX_RULE_DURATION_SECONDS).
+RETIRED_AFTER_SECONDS = 7 * 24 * 3600
+# The unit of a host-down rule's value, host.silence.
+HOST_DOWN_UNIT = "seconds"
 # Postgres sort memory for the rule evaluator's query (see rule_series()).
 EVALUATION_WORK_MEM = "64MB"
 
@@ -195,7 +204,8 @@ WITH rules AS MATERIALIZED (
            jsonb_strip_nulls(r.tag_filter) AS required_tags,
            ARRAY(SELECT key FROM jsonb_each(r.tag_filter) WHERE value = 'null'::jsonb) AS absent_keys
     FROM alert_rules r
-    WHERE r.enabled
+    -- Host-down rules watch no stored series (see host_down_series()).
+    WHERE r.enabled AND r.kind <> 'host_down'
 ),
 matched AS (
     SELECT
@@ -235,6 +245,19 @@ JOIN rules r ON r.id = s.rule_id
 JOIN hosts h ON h.id = s.host_id
 JOIN metrics m ON m.id = s.metric_id
 ORDER BY r.id, s.host_id, s.metric_id, s.tags
+"""
+
+# Every host each enabled host-down rule watches (its own host, or every
+# host for a fleet-wide rule) with when the API last heard from it, leaving
+# out hosts silent for longer than RETIRED_AFTER_SECONDS.
+_HOST_DOWN_SERIES_QUERY = """
+SELECT r.id, r.name, r.metric_name, r.operator, r.threshold, r.duration_seconds,
+       h.id, h.hostname, extract(epoch FROM h.last_seen_at)::float8
+FROM alert_rules r
+JOIN hosts h ON r.host_id IS NULL OR r.host_id = h.id
+WHERE r.enabled AND r.kind = 'host_down'
+  AND h.last_seen_at >= to_timestamp(%(retired_before)s)
+ORDER BY r.id, h.id
 """
 
 _ALERT_SELECT = """
@@ -375,14 +398,18 @@ class HistorySeries:
     points: list[HistoryPoint] = field(default_factory=list)
 
 
-RuleKind = Literal["threshold", "anomaly"]
+RuleKind = Literal["threshold", "anomaly", "host_down"]
 
 
 @dataclass(frozen=True)
 class RuleSeries:
     """The recent samples of one series an alert rule watches, oldest first.
     For an anomaly rule they reach `baseline_seconds` further back, to give
-    each sample in the sustained-duration window its own baseline."""
+    each sample in the sustained-duration window its own baseline.
+
+    A host-down rule's series is one point, worked out rather than stored:
+    at the evaluation time, the whole seconds since the host last reported
+    (see host_down_series())."""
 
     rule_id: int
     rule_name: str
@@ -538,6 +565,11 @@ class AlertStore(Protocol):
         padding` before that latest sample onward. Series with nothing that
         recent are omitted."""
 
+    def host_down_series(self, now: float) -> list[RuleSeries]:
+        """For every enabled host-down rule, each host it watches as a
+        one-point series: the seconds from the host's last report to `now`.
+        Hosts silent for over RETIRED_AFTER_SECONDS are omitted."""
+
     def open_alerts(self) -> list[Alert]:
         """Every pending or firing alert."""
 
@@ -683,6 +715,12 @@ class PostgresMetricStore:
             ) in rows
         ]
 
+    def host_down_series(self, now: float) -> list[RuleSeries]:
+        with self._pool.connection() as conn:
+            rows = conn.execute(_HOST_DOWN_SERIES_QUERY, {"retired_before": now - RETIRED_AFTER_SECONDS}).fetchall()
+        # Each row is host_down_series()'s arguments up to last_seen_at.
+        return [host_down_series(*row, now) for row in rows]
+
     def list_rules(self) -> list[AlertRule]:
         with self._pool.connection() as conn:
             rows = conn.execute(_RULE_SELECT + "ORDER BY r.id").fetchall()
@@ -763,6 +801,29 @@ class PostgresMetricStore:
                     conn.execute(_UPDATE_ALERT, _alert_params(change.after))
                 applied.append(change)
         return applied
+
+
+def host_down_series(
+    rule_id: int, rule_name: str, metric_name: str, operator: str, threshold: float, duration_seconds: int,
+    host_id: int, hostname: str, last_seen_at: float, now: float,
+) -> RuleSeries:
+    """A host-down rule's one-point series for one host: its silence at `now`,
+    in whole seconds (the evaluator runs every 10, so fractions are noise).
+    Never negative, should the database's clock be slightly ahead of ours."""
+    return RuleSeries(
+        rule_id=rule_id,
+        rule_name=rule_name,
+        metric_name=metric_name,
+        operator=operator,
+        threshold=threshold,
+        duration_seconds=duration_seconds,
+        host_id=host_id,
+        hostname=hostname,
+        unit=HOST_DOWN_UNIT,
+        tags={},
+        points=[HistoryPoint(timestamp=now, value=float(max(0, round(now - last_seen_at))))],
+        kind="host_down",
+    )
 
 
 def _rule_from_row(row) -> AlertRule:

@@ -179,3 +179,25 @@ def test_threshold_rule_with_a_baseline_is_a_422():
     response = client_for().post("/rules", json=rule_body(baseline_seconds=600))
 
     assert response.status_code == 422
+
+
+def test_create_a_host_down_rule_from_just_a_name_and_threshold():
+    response = client_for().post("/rules", json={"name": "Host down", "kind": "host_down", "threshold": 120})
+
+    assert response.status_code == 201
+    body = response.json()
+    assert {k: body[k] for k in ("kind", "metric_name", "operator", "threshold", "duration_seconds", "tag_filter")} == {
+        "kind": "host_down",
+        "metric_name": "host.silence",
+        "operator": ">=",
+        "threshold": 120.0,
+        "duration_seconds": 0,
+        "tag_filter": {},
+    }
+
+
+def test_host_down_rule_shorter_than_the_offline_threshold_is_a_422():
+    response = client_for().post("/rules", json={"name": "Host down", "kind": "host_down", "threshold": 10})
+
+    assert response.status_code == 422
+    assert "seconds of silence" in response.text

@@ -56,6 +56,11 @@ class Evaluation:
     deviation from the baseline, and `baseline_mean`/`baseline_stddev` are
     that baseline (the stddev as the spread the deviation was measured in,
     see anomaly.spread).
+
+    For a host-down rule, breaching means the host has been silent for at
+    least the threshold, which is sustained at once (the threshold is the
+    duration), and `breaching_since` is the host's last report: when it went
+    quiet.
     """
 
     series: RuleSeries
@@ -96,6 +101,11 @@ def _evaluate(s: RuleSeries, max_gap: float, fixed: tuple[float, float] | None =
     breaches = OPERATORS[s.operator]
     latest = s.points[-1]
     extra: dict[str, float] = {"max_gap": max_gap}
+    if s.kind == "host_down":
+        silence = latest.value
+        if not breaches(silence, s.threshold):
+            return Evaluation(s, breaching=False, **extra)
+        return Evaluation(s, breaching=True, sustained=True, breaching_since=latest.timestamp - silence, **extra)
     if s.kind == "anomaly":
         if fixed is not None:
             mean, stddev = fixed
@@ -155,6 +165,13 @@ class RuleEvaluator:
     is true for the first `catch_up` seconds after the evaluator starts or a
     cycle fails for lack of a database, while agents' buffered data may
     still be arriving (see CATCH_UP_SECONDS).
+
+    Host-down rules are the exception to "only recent series": they're about
+    hosts that stopped reporting, so every host they watch is evaluated
+    (store.host_down_series), except while catching up. A host's silence
+    then may only be the API's own downtime, so host-down rules sit those
+    cycles out, and the tracker holds their open alerts as it does any
+    enabled rule's.
     """
 
     def __init__(
@@ -188,9 +205,12 @@ class RuleEvaluator:
         now = self._clock()
         if self._receiving_since is None:
             self._receiving_since = now
+        catching_up = now - self._receiving_since < self._catch_up
         series = self._store.rule_series(since=now - self._max_age, padding=self._max_gap)
+        if not catching_up:
+            series = [*series, *self._store.host_down_series(now)]
         evaluations = evaluate(series, self._max_gap)
-        self._handle(evaluations, now, now - self._receiving_since < self._catch_up)
+        self._handle(evaluations, now, catching_up)
         return evaluations
 
     def start(self) -> None:

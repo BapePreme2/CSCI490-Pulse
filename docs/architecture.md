@@ -161,7 +161,9 @@ sequenceDiagram
    returns that series' samples from `duration_seconds + 30s` before its
    latest sample. Only series that reported in the last 30 seconds are
    included, so a host that went dark isn't judged forever on its last
-   value.
+   value. Host-down rules are the exception: a second query returns every
+   host they watch with its silence, the seconds since the API last heard
+   from it, as a one-point series.
 2. **Evaluate.** For each series, `evaluate()` walks back from the latest
    sample to find the current breaching run. The run ends at a sample back
    within the threshold, or at a gap of more than 30s. The breach is
@@ -408,10 +410,10 @@ rather than as a separate service, which keeps deployment to a single
   pass over 500 hosts takes 1.9 s with the load test's rule set
   ([OPS-06](ops-06-load-test.md)). Beyond that the API needs more
   processes, which first needs the evaluator moved into its own.
-- **No alert for a host that goes silent while healthy.** A dead host shows
-  offline on the dashboard, and any alert that was already firing on it
-  resolves as not evaluated, but a host that dies with nothing firing sends
-  no notification.
+- **Hosts are only removed by hand.** A host that is switched off for good
+  stays in the fleet list as offline until someone deletes it in SQL (see
+  the run-book). A host-down rule stops watching it after 7 days of
+  silence, closing any alert still firing on it.
 - **Notifications are best effort.** Queued in memory, retried twice, and
   lost if the process dies before sending. One recipient list and one
   Slack channel for every rule.
