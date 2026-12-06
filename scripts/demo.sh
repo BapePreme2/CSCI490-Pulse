@@ -10,6 +10,8 @@
 # Environment:
 #   PULSE_SLACK_WEBHOOK_URL   also post alerts to this (real) Slack webhook
 #   PULSE_DEMO_HOSTS          how many container hosts (default 3)
+#   PULSE_DEMO_PASSWORD       the dashboard sign-in password (default pulse-demo;
+#                             the username is admin)
 #
 # Needs: Docker, ingest/.venv with dev deps, agent/.venv, dashboard/node_modules.
 set -euo pipefail
@@ -19,6 +21,8 @@ RUN_DIR="${XDG_RUNTIME_DIR:-/tmp}/pulse-demo-$(id -u)"
 DB=pulse_demo
 DB_URL="postgresql://pulse:pulse@localhost:5432/$DB"
 API_KEY=demo-key
+DASH_USER=admin
+DASH_PASSWORD="${PULSE_DEMO_PASSWORD:-pulse-demo}"
 FLEET=1
 [ "${1:-}" = "--no-fleet" ] && FLEET=0
 
@@ -78,6 +82,8 @@ start api "$ROOT/ingest" env \
   PULSE_SMTP_HOST=127.0.0.1 PULSE_SMTP_PORT=1025 PULSE_SMTP_SECURITY=none \
   PULSE_ALERT_EMAIL_FROM=pulse@localhost PULSE_ALERT_EMAIL_TO=me@localhost \
   PULSE_SLACK_WEBHOOK_URL="${PULSE_SLACK_WEBHOOK_URL:-}" \
+  PULSE_ADMIN_USERNAME="$DASH_USER" PULSE_ADMIN_PASSWORD="$DASH_PASSWORD" PULSE_ADMIN_PASSWORD_HASH= \
+  PULSE_SESSION_SECRET="$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')" \
   "$ROOT/ingest/.venv/bin/uvicorn" pulse_ingest.app:app --host "$api_host" --port 8000 --no-access-log
 wait_for http://127.0.0.1:8000/health "The API"
 echo "API: http://localhost:8000 (alerts checked every 2s)"
@@ -104,6 +110,7 @@ wait_for http://127.0.0.1:5173/ "The dashboard"
 cat <<EOF
 
   Dashboard   http://localhost:5173
+  Sign in     $DASH_USER / $DASH_PASSWORD
   Logs        $RUN_DIR
   Faults      scripts/test-fleet.sh stop|pause|start fleet-2
   CPU load    for i in \$(seq \$(getconf _NPROCESSORS_ONLN)); do yes > /dev/null & done   (stop: pkill yes)

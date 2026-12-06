@@ -28,10 +28,17 @@ from pulse_ingest.anomaly import (
     find_anomalies,
     rolling_baseline,
 )
-from pulse_ingest.auth import extract_bearer_token, is_valid_key, load_api_keys
+from pulse_ingest.auth import (
+    SESSION_COOKIE,
+    DashboardAuth,
+    Session,
+    extract_bearer_token,
+    is_valid_key,
+    load_api_keys,
+)
 from pulse_ingest.migrate import database_url
 from pulse_ingest.notify import SLACK_ENV_VAR, Channel, EmailChannel, EmailConfig, Notifier, SlackChannel, SlackConfig
-from pulse_ingest.schemas import AlertRuleIn, MetricBatch
+from pulse_ingest.schemas import AlertRuleIn, LoginIn, MetricBatch
 from pulse_ingest.store import (
     Alert,
     AlertRule,
@@ -94,10 +101,17 @@ def create_app(
     api_keys: Iterable[str] | None = None,
     store: Store | None = None,
     cors_origins: Iterable[str] | None = None,
+    dashboard_auth: DashboardAuth | None = None,
 ) -> FastAPI:
     keys = frozenset(api_keys) if api_keys is not None else load_api_keys()
     if not keys:
         logger.warning("No API keys configured (PULSE_API_KEYS); all agent requests will be rejected")
+
+    auth = dashboard_auth if dashboard_auth is not None else DashboardAuth.from_env()
+    if auth.configured:
+        logger.info("Dashboard login on for user %r", auth.username)
+    else:
+        logger.warning("Dashboard login off: no PULSE_ADMIN_PASSWORD_HASH or PULSE_ADMIN_PASSWORD set")
 
     origins = list(cors_origins) if cors_origins is not None else _default_cors_origins()
 
@@ -154,10 +168,12 @@ def create_app(
     # can directly answer a browser's preflight OPTIONS request before that
     # request ever reaches require_api_key, and so it wraps every response,
     # including 401/404/503 ones, so the browser's JS is allowed to read
-    # error bodies too.
+    # error bodies too. Credentials are allowed so the dashboard's session
+    # cookie travels with its requests when it runs on its own origin in dev.
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
+        allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "DELETE"],
         allow_headers=["Authorization", "Content-Type"],
     )
@@ -165,6 +181,46 @@ def create_app(
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok", "version": __version__}
+
+    # --- dashboard sign-in (SEC-03). A session is a signed token in an
+    # HttpOnly cookie, so the dashboard's JavaScript never handles it.
+
+    @app.post("/auth/login")
+    def login(credentials: LoginIn, response: Response) -> dict:
+        if not auth.configured:
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Dashboard login is not set up on the server (PULSE_ADMIN_PASSWORD_HASH)",
+            )
+        if not auth.authenticate(credentials.username, credentials.password):
+            logger.warning("Failed dashboard sign-in for user %r", credentials.username[:64])
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Wrong username or password")
+        token, session = auth.issue(credentials.username)
+        response.set_cookie(
+            SESSION_COOKIE,
+            token,
+            max_age=int(auth.ttl_seconds),
+            path="/",
+            httponly=True,
+            samesite="lax",
+        )
+        logger.info("Dashboard sign-in: %s", session.username)
+        return _session_dict(session)
+
+    @app.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
+    def logout(request: Request) -> Response:
+        if auth.revoke(request.cookies.get(SESSION_COOKIE)):
+            logger.info("Dashboard sign-out")
+        response = Response(status_code=status.HTTP_204_NO_CONTENT)
+        response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="lax")
+        return response
+
+    @app.get("/auth/session")
+    def current_session(request: Request) -> dict:
+        session = auth.verify(request.cookies.get(SESSION_COOKIE))
+        if session is None:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Not signed in")
+        return _session_dict(session)
 
     @app.post("/metrics", status_code=status.HTTP_202_ACCEPTED)
     def ingest_metrics(batch: MetricBatch) -> dict[str, int | bool]:
@@ -421,6 +477,10 @@ def create_app(
         }
 
     return app
+
+
+def _session_dict(session: Session) -> dict:
+    return {"username": session.username, "expires_at": session.expires_at}
 
 
 def _time_range(start: float | None, end: float | None) -> tuple[float, float]:

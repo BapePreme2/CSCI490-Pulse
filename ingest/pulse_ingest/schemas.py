@@ -169,3 +169,14 @@ class AlertRuleIn(BaseModel):
         if self.operator in ("<", "<=") and self.threshold >= 0:
             raise ValueError("an anomaly rule with < or <= needs a negative threshold (sigma below the baseline)")
         return self
+
+
+class LoginIn(BaseModel):
+    """Dashboard sign-in (SEC-03): the admin's username and password."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=1, max_length=128)
+    # Bounded so a huge "password" can't be used to make each scrypt check
+    # slower, and so the form never posts something unreasonable.
+    password: str = Field(min_length=1, max_length=1024)

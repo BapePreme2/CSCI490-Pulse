@@ -245,6 +245,11 @@ Environment variables, read at startup.
 | `PULSE_DATABASE_URL` | `postgresql://pulse:pulse@localhost:5432/pulse` | Postgres connection URL. Also used by `python -m pulse_ingest.migrate`. |
 | `PULSE_API_KEYS` | none | Comma-separated keys agents may use. With none, every agent request is rejected (logged as a warning at startup). List the old and new key together to rotate. |
 | `PULSE_CORS_ORIGINS` | `http://localhost:5173` | Comma-separated browser origins allowed to call the API: the dashboard's URL. |
+| `PULSE_ADMIN_USERNAME` | `admin` | The dashboard's sign-in name. |
+| `PULSE_ADMIN_PASSWORD_HASH` | unset (sign-in off) | The dashboard password, hashed: run `python -m pulse_ingest.auth hash-password` in `ingest/` and paste its output. |
+| `PULSE_ADMIN_PASSWORD` | unset | The password in plain text instead, hashed at startup. For local demos; `PULSE_ADMIN_PASSWORD_HASH` wins if both are set. |
+| `PULSE_SESSION_SECRET` | random per start | Signs session cookies. Set any long random string so sign-ins survive a restart; changing it signs everyone out. |
+| `PULSE_SESSION_TTL_HOURS` | `12` | How long a sign-in lasts (at most 720). |
 | `PULSE_ALERT_INTERVAL_SECONDS` | `10` | How often every enabled rule is evaluated. |
 | `PULSE_SMTP_HOST` | unset (email off) | SMTP server. Email needs this, `PULSE_ALERT_EMAIL_FROM`, and `PULSE_ALERT_EMAIL_TO`. |
 | `PULSE_ALERT_EMAIL_FROM` | | Sender, e.g. `Pulse <alerts@example.com>`. |

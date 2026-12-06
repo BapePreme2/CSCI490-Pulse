@@ -430,6 +430,10 @@ The lines worth knowing, and what they mean.
 | `Alert evaluation failed` + traceback | A bug. The evaluator keeps running; report it with the traceback. |
 | `Alert evaluation took 12.3s, longer than its 10s interval; ...` (WARNING) | Rules are being checked less often than configured; see [above](#the-api-logs-alert-evaluation-took-s-longer-than-its-10s-interval). |
 | `No API keys configured (PULSE_API_KEYS); all agent requests will be rejected` | `PULSE_API_KEYS` is empty. |
+| `Dashboard login off: no PULSE_ADMIN_PASSWORD_HASH or PULSE_ADMIN_PASSWORD set` (WARNING) | Nobody can sign in to the dashboard. |
+| `PULSE_SESSION_SECRET not set; dashboard sessions end whenever the API restarts` (WARNING) | Set `PULSE_SESSION_SECRET` to keep people signed in across restarts. |
+| `Failed dashboard sign-in for user '<name>'` (WARNING) | A wrong username or password. Many in a row from one place is someone guessing. |
+| `Dashboard sign-in: <name>` / `Dashboard sign-out` | Someone signed in or out. |
 | `Sent <channel> notification for alert N (fired)` | A notification was delivered. |
 | `<channel> notification for alert N (fired) failed, retrying in 5s: ...` | A delivery failed and will be retried. |
 | `Giving up on <channel> notification for alert N ...` (ERROR) | It failed three times and was dropped. |

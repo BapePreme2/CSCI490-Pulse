@@ -74,6 +74,46 @@ curl -X POST http://127.0.0.1:8000/metrics \
   (a warning is logged at startup).
 - `/health` needs no key so load balancers and uptime checks can reach it.
 
+## Dashboard sign-in
+
+People sign in to the dashboard with one admin account; agents never do
+(they keep using API keys).
+
+```bash
+python -m pulse_ingest.auth hash-password      # asks twice, prints scrypt$16384$8$1$...
+export PULSE_ADMIN_PASSWORD_HASH='scrypt$16384$8$1$...'
+export PULSE_SESSION_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+```
+
+- **`POST /auth/login`** `{"username": "admin", "password": "..."}` returns
+  `200 {"username": "admin", "expires_at": <epoch seconds>}` and sets the
+  `pulse_session` cookie. Wrong credentials get `401 "Wrong username or
+  password"` (the same message for a wrong username or a wrong password),
+  and `503` means no password is configured.
+- **`GET /auth/session`** returns the same body while the cookie is valid,
+  else `401`.
+- **`POST /auth/logout`** revokes the session and clears the cookie (`204`).
+
+How it works:
+
+- The password is stored only as an scrypt hash (memory-hard, salted, its
+  cost parameters inside the hash). `PULSE_ADMIN_PASSWORD` takes a plain
+  password instead and hashes it at startup, which is handy for local demos.
+  Every check takes the full scrypt time, so the response time doesn't
+  reveal whether the username was right.
+- The session is a signed token (`v1.<claims>.<HMAC-SHA256>`) carrying the
+  username, issue time, expiry (`PULSE_SESSION_TTL_HOURS`, default 12), and a
+  random ID. It lives in an `HttpOnly`, `SameSite=Lax` cookie, so the
+  dashboard's JavaScript never sees it and other sites can't make the browser
+  send it on a cross-site `POST`.
+- Checking a session needs no database. The signing key is derived from
+  `PULSE_SESSION_SECRET` *and* the password hash, so changing the password
+  signs everyone out; changing the secret does too. Without a secret, each
+  start picks a random one, so a restart signs everyone out.
+- Signing out revokes the token's ID in memory until it would have expired,
+  so a copied cookie stops working too. The API runs as one process, so one
+  revocation list covers every request.
+
 ## CORS (for the browser-based dashboard)
 
 The dashboard runs on its own origin (`http://localhost:5173` in dev) and
@@ -83,7 +123,8 @@ response -- the request still succeeds server-side, but `fetch()` in the
 browser sees it as a network failure either way.
 
 Allowed methods are `GET`, `POST`, `PUT`, and `DELETE` (the last two for
-editing and deleting alert rules).
+editing and deleting alert rules). Credentials are allowed, so the browser
+sends the session cookie with the dashboard's requests.
 
 Allowed origins come from `PULSE_CORS_ORIGINS` (comma-separated), defaulting
 to `http://localhost:5173`. Set it to the dashboard's real URL(s) in any
