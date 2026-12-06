@@ -316,9 +316,12 @@ would be sent instead of sending it), and `--log-level` (default `INFO`).
 (cd ingest && .venv/bin/pytest)        # start Postgres first; database tests skip without it
 (cd dashboard && npm test && npm run build)
 scripts/smoke-test.sh
+scripts/image-test.sh                  # the container images; needs Docker, takes a minute the first time
 ```
 
 The ingest suite includes real-process tests that start the API and the
 agent as separate programs against a scratch database
 (`tests/test_round_trip.py`), so it needs `agent/.venv` as well. `npm run
-build` type-checks the dashboard before bundling it.
+build` type-checks the dashboard before bundling it. `scripts/image-test.sh`
+builds the API and dashboard images and runs them with a throwaway Postgres
+on their own Docker network, checking everything through the proxy.

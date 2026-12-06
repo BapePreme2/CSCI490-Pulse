@@ -93,6 +93,9 @@ sets those up. `--no-fleet` skips the containers.
   dashboard's queries and the rule evaluator against it, and ramps up
   simulated agents until the API stops keeping up
   ([results](docs/ops-06-load-test.md)).
+- `scripts/image-test.sh` — builds the two container images (`ingest/Dockerfile`,
+  `dashboard/Dockerfile`) and checks the stack end to end through the
+  proxy, HTTPS included.
 
 Each subdirectory is its own project with its own dependencies.
 
@@ -103,6 +106,7 @@ Each subdirectory is its own project with its own dependencies.
 (cd ingest && .venv/bin/pytest)          # needs Postgres: scripts/dev-db.sh up
 (cd dashboard && npm test && npm run build)
 scripts/smoke-test.sh
+scripts/image-test.sh                    # the container images; needs Docker
 ```
 
 Unit tests, Postgres integration tests, tests that run the real agent and

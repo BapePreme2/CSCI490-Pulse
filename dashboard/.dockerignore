@@ -1,0 +1,9 @@
+# Build inputs only: dependencies are installed fresh in the image (npm ci),
+# and local builds and tsc output are regenerated there.
+node_modules
+dist
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts
+Dockerfile
+.dockerignore

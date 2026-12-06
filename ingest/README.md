@@ -74,6 +74,37 @@ curl -X POST http://127.0.0.1:8000/metrics \
   (a warning is logged at startup).
 - `/health` needs no key so load balancers and uptime checks can reach it.
 
+## Container image
+
+`ingest/Dockerfile` builds the API as an image (OPS-07):
+
+```bash
+docker build -t pulse-ingest ingest                     # from the repo root
+docker run --rm -e PULSE_DATABASE_URL=... pulse-ingest python -m pulse_ingest.migrate
+docker run -d -e PULSE_DATABASE_URL=... -e PULSE_API_KEYS=... \
+  -e PULSE_ADMIN_PASSWORD_HASH=... -e PULSE_SESSION_SECRET=... pulse-ingest
+```
+
+- `python:3.12-slim`, the package and its migrations only (`.dockerignore`
+  keeps out virtualenvs and local files), running as an unprivileged `pulse`
+  user. All configuration is environment variables; nothing secret is baked
+  in.
+- It runs one uvicorn process on port 8000, because the rule evaluator runs
+  inside it and two processes would each notify. The same image runs the
+  migrations.
+- A Docker `HEALTHCHECK` polls `/health` every 10 seconds.
+- `--proxy-headers` with `FORWARDED_ALLOW_IPS=*` trusts `X-Forwarded-For`
+  and `X-Forwarded-Proto`, so the sign-in rate limit sees each client's own
+  address and the cookie gets `Secure` behind HTTPS. That's only safe while
+  the proxy is the sole way in. The Compose stack never publishes port 8000;
+  anywhere else, set `FORWARDED_ALLOW_IPS` to the proxy's address.
+- The dashboard image (`dashboard/Dockerfile`) is the proxy in front of it:
+  `/api/*` reaches this API with the prefix stripped. FastAPI's `/docs`
+  page assumes it's served at the root, so use it against the API directly,
+  not through the proxy.
+
+`scripts/image-test.sh` builds both images and checks them together.
+
 ## Dashboard sign-in
 
 People sign in to the dashboard with one admin account; agents never do

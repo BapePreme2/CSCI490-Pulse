@@ -180,6 +180,46 @@ loading the dashboard from `127.0.0.1:5173` while it calls
 `localhost:8000` doesn't, since the browser won't send a `SameSite=Lax`
 cookie between them. Use `localhost` for both.
 
+## Container image and proxy (OPS-07)
+
+`dashboard/Dockerfile` builds the dashboard (`npm ci && npm run build` in
+`node:22-alpine`) and serves it from `caddy:2-alpine`, which is also the
+reverse proxy in front of the API (`Caddyfile`):
+
+- `/api/*` goes to the API with the prefix stripped (`/api/hosts` to
+  `/hosts`). The build sets `VITE_API_BASE_URL=/api`, so the browser only
+  ever talks to the dashboard's own origin: no CORS, and the session cookie
+  is first-party.
+- Any other path serves the built files, with `index.html` for paths that
+  aren't files, so client-side routes like `/hosts/web-1` survive a reload.
+  `/assets/*` (fingerprinted by Vite) is cached for a year; `index.html` is
+  `no-cache` so a new build shows up at once.
+- `PULSE_SITE_ADDRESS` chooses what to serve: `:80` (the default) is plain
+  HTTP under any name. A domain like `pulse.example.com` makes Caddy get and
+  renew a Let's Encrypt certificate itself, serve HTTPS on 443, and redirect
+  HTTP to it. `PULSE_API_UPSTREAM` is where the API listens (default
+  `api:8000`).
+- Every response gets `Content-Security-Policy` (everything same-origin),
+  `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and
+  `Referrer-Policy: same-origin`, and Caddy's `Server` header is removed.
+  The image build runs `caddy validate`, so a broken `Caddyfile` fails the
+  build.
+
+```bash
+docker build -t pulse-dashboard dashboard                          # from the repo root
+docker run -d -p 80:80 -e PULSE_API_UPSTREAM=<api-host>:8000 pulse-dashboard
+```
+
+`scripts/image-test.sh` checks the two images together through this proxy.
+It runs 13 checks: the dashboard and a deep link, caching and security
+headers, `401` before sign-in, an agent batch through `/api/metrics`, the
+API seeing the client's address (not the proxy's) in its sign-in log, a
+client being unable to fake `X-Forwarded-Proto`, and a `Secure` cookie over
+HTTPS. In headless Chromium against the images, with a real agent container
+reporting through the proxy, a deep link went to sign-in and back to the
+host page with live tiles and the CPU chart. The content security policy
+blocked nothing.
+
 ## Notes
 
 - `npm run build` runs `tsc -b` first, which needs Node >=20 per
@@ -325,6 +365,7 @@ and an anomaly alert's card with its baseline.
 | Task | File(s) |
 | --- | --- |
 | ALERT-07 host-down rules and alerts in the UI | `src/components/RuleForm.tsx` (Host down type, Silent for field), `src/rules/form.ts` (`hostDownInputFromForm`, `HOST_DOWN_METRIC`, limits), `src/rules/format.ts` (`describeCondition`), `src/alerts/format.ts` (`silenceSeconds`), `src/routes/AlertsPage.tsx` (Went silent / Silent for), `src/routes/RulesPage.tsx` (`fieldLabel`), `src/api/types.ts` (`RuleKind`); API side in `ingest/` |
+| OPS-07 container image + reverse proxy | `Dockerfile`, `Caddyfile`, `.dockerignore`; the API's image is `ingest/Dockerfile`; test: `scripts/image-test.sh` |
 | DASH-11 sign-in page, sign-out, redirect on 401 | `src/auth/AuthContext.tsx`, `src/auth/RequireAuth.tsx`, `src/routes/LoginPage.tsx`, `src/layout/AppShell.tsx` (signed-in user, Sign out), `src/App.tsx` (`/login`, guarded routes), `src/api/client.ts` (`credentials: "include"`, `onUnauthorized`, `fetchSession`, `signIn`, `signOut`); API side in `ingest/` (SEC-03) |
 
 A host-down rule is only a name, a number of seconds of silence, and the

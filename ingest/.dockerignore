@@ -1,0 +1,7 @@
+# Only what the image needs (see Dockerfile): the package, its migrations,
+# and pyproject.toml. Never a virtualenv, caches, or local settings.
+*
+!pyproject.toml
+!pulse_ingest/
+!migrations/
+pulse_ingest/**/__pycache__
