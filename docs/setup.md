@@ -7,6 +7,8 @@ this.
 
 - Just want to see it running? `scripts/demo.sh` does all of this in one
   command; see the [README](../README.md#try-it).
+- Running Pulse on a server? [deploy.md](deploy.md) starts the whole
+  server side with Docker Compose, HTTPS included.
 - Putting the agent on a real server? See
   [`agent/DEPLOY.md`](../agent/DEPLOY.md).
 - Keeping it running, or something is wrong? See the
@@ -238,8 +240,8 @@ restarting single hosts to see failures is in
 
 **Real machines.** Follow [`agent/DEPLOY.md`](../agent/DEPLOY.md): build a
 wheel, install it under `/opt/pulse-agent`, and run it as a systemd service.
-The API has to be reachable from those machines, and its dashboard and rule
-endpoints have no authentication, so expose it only on a network you trust.
+The API has to be reachable from those machines. To put it on the internet,
+run it with [deploy.md](deploy.md): behind HTTPS, with sign-in required.
 
 ## Configuration reference
 
@@ -308,6 +310,7 @@ would be sent instead of sending it), and `--log-level` (default `INFO`).
 | `scripts/smoke-test.sh` | `--timeout SECONDS` per step (default 30), `--agent PATH` to test a different `pulse-agent`. Ignores every `PULSE_*` setting in your shell. |
 | `scripts/load-test.sh` | `--history-hosts`, `--history-hours`, `--hosts 100,250,...`, `--interval`, `--step-seconds`, `--skip-ingest`, `--keep`. See [Load test](../ingest/README.md#load-test-ops-06). |
 | `scripts/dev-db.sh` | `up`, `down`, `status`, `psql`, `reset`. |
+| `scripts/image-test.sh`, `scripts/compose-test.sh` | `--no-build` uses the images already built. `compose-test.sh` ignores every `PULSE_*` setting in your shell. |
 
 ## Running the tests
 
@@ -317,6 +320,7 @@ would be sent instead of sending it), and `--log-level` (default `INFO`).
 (cd dashboard && npm test && npm run build)
 scripts/smoke-test.sh
 scripts/image-test.sh                  # the container images; needs Docker, takes a minute the first time
+scripts/compose-test.sh                # docker-compose.yml, the whole stack; about a minute
 ```
 
 The ingest suite includes real-process tests that start the API and the
@@ -325,3 +329,6 @@ agent as separate programs against a scratch database
 build` type-checks the dashboard before bundling it. `scripts/image-test.sh`
 builds the API and dashboard images and runs them with a throwaway Postgres
 on their own Docker network, checking everything through the proxy.
+`scripts/compose-test.sh` starts `docker-compose.yml` under a throwaway
+project name and checks the stack, including a restart; see
+[deploy.md](deploy.md#testing-the-compose-file).

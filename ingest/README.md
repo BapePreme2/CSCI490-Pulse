@@ -96,14 +96,17 @@ docker run -d -e PULSE_DATABASE_URL=... -e PULSE_API_KEYS=... \
 - `--proxy-headers` with `FORWARDED_ALLOW_IPS=*` trusts `X-Forwarded-For`
   and `X-Forwarded-Proto`, so the sign-in rate limit sees each client's own
   address and the cookie gets `Secure` behind HTTPS. That's only safe while
-  the proxy is the sole way in. The Compose stack never publishes port 8000;
-  anywhere else, set `FORWARDED_ALLOW_IPS` to the proxy's address.
+  the proxy is the sole way in. The Compose stack (`docker-compose.yml`)
+  never publishes port 8000; anywhere else, set `FORWARDED_ALLOW_IPS` to
+  the proxy's address.
 - The dashboard image (`dashboard/Dockerfile`) is the proxy in front of it:
   `/api/*` reaches this API with the prefix stripped. FastAPI's `/docs`
   page assumes it's served at the root, so use it against the API directly,
   not through the proxy.
 
 `scripts/image-test.sh` builds both images and checks them together.
+`docker-compose.yml` at the repository root runs them with Postgres and the
+migrations as one stack (OPS-08); see [docs/deploy.md](../docs/deploy.md).
 
 ## Dashboard sign-in
 
@@ -574,11 +577,9 @@ shape from [Alert rules](#alert-rules) above; responses add `id`,
 - A database outage is a `503`, as elsewhere.
 - Changes are picked up on the evaluator's next cycle; nothing needs
   restarting.
-- **No authentication**, like the other dashboard endpoints: the dashboard
-  has no credentials of its own to send. That means anyone who can reach
-  the API can change the rules, so the API (port 8000) must stay on a
-  trusted network and not be exposed publicly. Real user auth is out of
-  scope for this semester's plan.
+- Like the other dashboard endpoints, they need a signed-in session when
+  dashboard sign-in is on ([Sessions required](#sessions-required-sec-04)),
+  and are open to anyone who can reach the API when it's off.
 
 ```bash
 curl -X POST http://127.0.0.1:8000/rules -H "Content-Type: application/json" \

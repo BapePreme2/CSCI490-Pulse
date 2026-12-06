@@ -8,7 +8,10 @@ Setup itself is in [setup.md](setup.md); how the parts work is in
 Commands are run from the repository root and assume the API on
 `127.0.0.1:8000` and the development Postgres container from
 `scripts/dev-db.sh`. SQL is run in `scripts/dev-db.sh psql`. With a
-different Postgres, use `psql "$PULSE_DATABASE_URL"` instead.
+different Postgres, use `psql "$PULSE_DATABASE_URL"` instead. For the Docker
+Compose stack, [deploy.md](deploy.md#operating-it) has the equivalent
+commands (logs, SQL shell, upgrades, backups); the symptoms and fixes below
+are the same.
 
 - [What runs where](#what-runs-where)
 - [Starting and stopping](#starting-and-stopping)

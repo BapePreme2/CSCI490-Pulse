@@ -386,6 +386,7 @@ rather than as a separate service, which keeps deployment to a single
 | --- | --- |
 | Agent → API | Bearer API key on every `POST /metrics`, from `PULSE_API_KEYS` (comma-separated, so keys rotate without downtime). Checked before the body is parsed, in constant time; fails closed with no keys configured. The agent warns if its endpoint is plain `http://` to a non-local host. |
 | Agent config | Holds the API key: `chmod 600`, owned by the agent's own unprivileged system user. `config.yaml` is gitignored. |
+| Server secrets | In the Compose stack (OPS-08), the database password, API keys, password hash, and session secret live only in `.env` (gitignored, `chmod 600`), and Compose refuses to start without them rather than falling back to defaults. Postgres and the API listen only on the stack's own Docker network. |
 | Browser → proxy | In the container images (OPS-07), Caddy serves the dashboard and the API on one origin, so there's no CORS and the session cookie is first-party. With a domain set it serves HTTPS with a certificate it renews itself. It replaces any `X-Forwarded-*` headers a client sends, and sets `Content-Security-Policy` (same-origin only), `X-Frame-Options: DENY`, and `nosniff`. The API's port isn't published; only the proxy reaches it. |
 | Dashboard → API | One admin account (SEC-03/SEC-04). The password is stored only as an scrypt hash; signing in sets an HttpOnly, SameSite=Lax session cookie holding an HMAC-signed, expiring token (12 h by default), which every dashboard and rule endpoint requires, along with `/docs` and any unknown path (an allowlist names the few public paths). Failed sign-ins are limited to 5 per address per 15 minutes. The cookie is `Secure` whenever the request came over HTTPS. Changing the password or `PULSE_SESSION_SECRET` signs everyone out, and Sign out revokes the token. With no password configured, sign-in is off and these endpoints are open (logged as a warning at startup), for local development only. CORS (`PULSE_CORS_ORIGINS`) controls which browser origins may read responses; it is not access control. |
 | API → Slack | The webhook URL is a secret: never logged (only its host is), and names in messages are escaped so a rule called `<!channel>` can't ping a whole channel. |
@@ -398,9 +399,9 @@ rather than as a separate service, which keeps deployment to a single
   `uvicorn --workers 4` would evaluate every rule four times and could send
   a notification twice. Scaling out would mean moving the evaluator into its
   own single process.
-- **No user authentication on the dashboard.** Out of scope for the
-  semester. Anyone who can reach port 8000 can read every metric and edit
-  every rule.
+- **One account.** Dashboard sign-in has a single admin user, configured
+  by environment variables: no per-user accounts, roles, or audit trail of
+  who changed a rule.
 - **No retention or downsampling.** `metric_values` grows by every sample
   forever: about 270 MB per host per day at 90 series every 10 seconds.
   The run-book has the manual query to prune old data; an automatic

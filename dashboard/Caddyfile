@@ -45,3 +45,11 @@
 
 	log
 }
+
+# For the image's HEALTHCHECK only: answers on the container's loopback, so
+# it works whatever PULSE_SITE_ADDRESS is (a domain redirects port 80 to
+# HTTPS), and isn't logged.
+:8081 {
+	bind 127.0.0.1
+	respond /healthz "ok" 200
+}

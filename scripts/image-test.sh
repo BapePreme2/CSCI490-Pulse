@@ -119,6 +119,14 @@ body="$(curl -fs "$BASE/api/health")"
 [[ "$body" == *'"status":"ok"'* ]] || fail "GET /api/health: $body"
 ok "GET /api/health through the proxy: $body"
 
+web_health() { [ "$(docker inspect -f '{{.State.Health.Status}}' "$RUN-web")" = healthy ]; }
+wait_for "the dashboard container to report healthy" web_health
+if docker exec "$RUN-api" python -c \
+  "import urllib.request; urllib.request.urlopen('http://$RUN-web:8081/healthz', timeout=2)" > /dev/null 2>&1; then
+  fail "the health port 8081 answers other containers; it should be loopback-only"
+fi
+ok "dashboard container healthy (Docker HEALTHCHECK), its health port not reachable from other containers"
+
 page="$(curl -fs "$BASE/")"
 [[ "$page" == *'<div id="root">'* ]] || fail "GET / isn't the dashboard"
 asset="$(grep -o '/assets/index-[^"]*\.js' <<< "$page" | head -1)"
@@ -189,6 +197,8 @@ response="$(curl -sk -D - -o /dev/null -X POST "https://localhost:$TLS_PORT/api/
   -H 'Content-Type: application/json' -d "{\"username\":\"admin\",\"password\":\"$PASSWORD\"}")"
 grep -q '^HTTP/[12].* 200' <<< "$response" || fail "sign-in over HTTPS failed: $(head -1 <<< "$response")"
 grep -i '^set-cookie: pulse_session=' <<< "$response" | grep -qi '; secure' || fail "no Secure flag on the cookie over HTTPS"
-ok "with PULSE_SITE_ADDRESS=localhost the proxy serves HTTPS, and sign-in there gets a Secure cookie"
+tls_health() { [ "$(docker inspect -f '{{.State.Health.Status}}' "$RUN-tls")" = healthy ]; }
+wait_for "the HTTPS proxy container to report healthy" tls_health
+ok "with PULSE_SITE_ADDRESS=localhost the proxy serves HTTPS (and reports healthy), and sign-in there gets a Secure cookie"
 
 echo "PASS: $CHECKS checks in $((SECONDS - STARTED))s"

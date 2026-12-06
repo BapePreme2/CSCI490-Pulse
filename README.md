@@ -34,6 +34,15 @@ Ctrl-C stops them. It needs Docker, `ingest/.venv` (with the dev extras),
 `agent/.venv`, and `dashboard/node_modules`; [docs/setup.md](docs/setup.md)
 sets those up. `--no-fleet` skips the containers.
 
+To run it on a server instead, with HTTPS and sign-in, use Docker Compose:
+
+```bash
+cp .env.example .env   # fill in the four required settings
+docker compose up -d --build
+```
+
+[docs/deploy.md](docs/deploy.md) walks through it.
+
 ## What it does
 
 - **Collects** 23 host metrics (per core, per disk, per interface) with a
@@ -63,6 +72,7 @@ sets those up. `--no-fleet` skips the containers.
 | --- | --- |
 | [docs/architecture.md](docs/architecture.md) | How the parts fit together: diagrams of the system, the data flows, the alert state machine, and the data model; design decisions; security model; known limits |
 | [docs/setup.md](docs/setup.md) | From a fresh clone to a running stack, step by step, plus every configuration setting |
+| [docs/deploy.md](docs/deploy.md) | Running the server side on one machine with Docker Compose: configuration, HTTPS, agents, upgrades, backups |
 | [docs/runbook.md](docs/runbook.md) | Operating it: starting and stopping, health checks, routine tasks, backups, and fixing problems |
 | [agent/README.md](agent/README.md) | Developing the agent: collectors, delivery, labeling |
 | [agent/DEPLOY.md](agent/DEPLOY.md) | Installing the agent on a real server as a systemd service, or in Docker |
@@ -96,6 +106,11 @@ sets those up. `--no-fleet` skips the containers.
 - `scripts/image-test.sh` — builds the two container images (`ingest/Dockerfile`,
   `dashboard/Dockerfile`) and checks the stack end to end through the
   proxy, HTTPS included.
+- `docker-compose.yml`, `.env.example` — the server side (Postgres,
+  migrations, API, dashboard and proxy) as one Docker Compose stack
+  ([docs/deploy.md](docs/deploy.md)).
+- `scripts/compose-test.sh` — starts that stack under a throwaway name,
+  checks it through the proxy, restarts it, and removes it.
 
 Each subdirectory is its own project with its own dependencies.
 
@@ -107,6 +122,7 @@ Each subdirectory is its own project with its own dependencies.
 (cd dashboard && npm test && npm run build)
 scripts/smoke-test.sh
 scripts/image-test.sh                    # the container images; needs Docker
+scripts/compose-test.sh                  # docker-compose.yml, the whole stack
 ```
 
 Unit tests, Postgres integration tests, tests that run the real agent and

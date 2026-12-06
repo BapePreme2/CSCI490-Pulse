@@ -204,6 +204,9 @@ reverse proxy in front of the API (`Caddyfile`):
   `Referrer-Policy: same-origin`, and Caddy's `Server` header is removed.
   The image build runs `caddy validate`, so a broken `Caddyfile` fails the
   build.
+- A Docker `HEALTHCHECK` asks Caddy for `/healthz` on port 8081, a listener
+  bound to the container's own loopback (so other containers can't reach
+  it) that works whatever `PULSE_SITE_ADDRESS` is and isn't logged.
 
 ```bash
 docker build -t pulse-dashboard dashboard                          # from the repo root
@@ -211,14 +214,14 @@ docker run -d -p 80:80 -e PULSE_API_UPSTREAM=<api-host>:8000 pulse-dashboard
 ```
 
 `scripts/image-test.sh` checks the two images together through this proxy.
-It runs 13 checks: the dashboard and a deep link, caching and security
-headers, `401` before sign-in, an agent batch through `/api/metrics`, the
-API seeing the client's address (not the proxy's) in its sign-in log, a
-client being unable to fake `X-Forwarded-Proto`, and a `Secure` cookie over
-HTTPS. In headless Chromium against the images, with a real agent container
-reporting through the proxy, a deep link went to sign-in and back to the
-host page with live tiles and the CPU chart. The content security policy
-blocked nothing.
+It runs 14 checks: both containers' health checks, the dashboard and a
+deep link, caching and security headers, `401` before sign-in, an agent
+batch through `/api/metrics`, the API seeing the client's address (not the
+proxy's) in its sign-in log, a client being unable to fake
+`X-Forwarded-Proto`, and a `Secure` cookie over HTTPS. In headless
+Chromium against the images, with a real agent container reporting through
+the proxy, a deep link went to sign-in and back to the host page with live
+tiles and the CPU chart. The content security policy blocked nothing.
 
 ## Notes
 
@@ -366,6 +369,7 @@ and an anomaly alert's card with its baseline.
 | --- | --- |
 | ALERT-07 host-down rules and alerts in the UI | `src/components/RuleForm.tsx` (Host down type, Silent for field), `src/rules/form.ts` (`hostDownInputFromForm`, `HOST_DOWN_METRIC`, limits), `src/rules/format.ts` (`describeCondition`), `src/alerts/format.ts` (`silenceSeconds`), `src/routes/AlertsPage.tsx` (Went silent / Silent for), `src/routes/RulesPage.tsx` (`fieldLabel`), `src/api/types.ts` (`RuleKind`); API side in `ingest/` |
 | OPS-07 container image + reverse proxy | `Dockerfile`, `Caddyfile`, `.dockerignore`; the API's image is `ingest/Dockerfile`; test: `scripts/image-test.sh` |
+| OPS-08 Docker Compose stack | `docker-compose.yml`, `.env.example` (repository root); `Dockerfile` (`HEALTHCHECK`), `Caddyfile` (health listener); docs: `docs/deploy.md`; test: `scripts/compose-test.sh` |
 | DASH-11 sign-in page, sign-out, redirect on 401 | `src/auth/AuthContext.tsx`, `src/auth/RequireAuth.tsx`, `src/routes/LoginPage.tsx`, `src/layout/AppShell.tsx` (signed-in user, Sign out), `src/App.tsx` (`/login`, guarded routes), `src/api/client.ts` (`credentials: "include"`, `onUnauthorized`, `fetchSession`, `signIn`, `signOut`); API side in `ingest/` (SEC-03) |
 
 A host-down rule is only a name, a number of seconds of silence, and the

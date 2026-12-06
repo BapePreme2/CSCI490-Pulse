@@ -1,0 +1,127 @@
+# The whole Pulse server side in one command (OPS-08): Postgres, the database
+# migrations, the ingest API, and the dashboard behind the Caddy proxy.
+#
+#   cp .env.example .env        # then fill it in; see docs/deploy.md
+#   docker compose up -d --build
+#
+# Only the proxy is reachable from outside: it publishes ports 80 and 443 and
+# forwards /api/* to the API. Postgres and the API listen on the stack's own
+# network only. Agents send to https://<your site>/api/metrics.
+#
+# Settings come from .env next to this file. The four marked required stop
+# every docker compose command, with a message, until they are set.
+
+name: pulse
+
+# Docker keeps container logs forever by default; cap them so a small VM's
+# disk isn't filled by logs. `docker compose logs` reads the same files.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-database-url: &database-url "postgresql://pulse:${PULSE_DB_PASSWORD:?set PULSE_DB_PASSWORD in .env (see .env.example)}@db:5432/pulse"
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pulse
+      POSTGRES_DB: pulse
+      # Used only when the volume is first created; changing it later needs
+      # ALTER USER as well (see docs/deploy.md).
+      POSTGRES_PASSWORD: ${PULSE_DB_PASSWORD:?set PULSE_DB_PASSWORD in .env (see .env.example)}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "pulse", "-d", "pulse", "-h", "127.0.0.1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 30s
+    logging: *logging
+
+  # Brings the schema up to date, then exits. Safe to run on every start: it
+  # applies only migrations the database hasn't had yet.
+  migrate:
+    # The API's image, built by the api service below (two services building
+    # one tag would clash); never pulled from a registry.
+    image: pulse-ingest:latest
+    pull_policy: never
+    command: ["python", "-m", "pulse_ingest.migrate"]
+    environment:
+      PULSE_DATABASE_URL: *database-url
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+    # The image's HEALTHCHECK is for the API; this container serves nothing.
+    healthcheck:
+      disable: true
+    logging: *logging
+
+  api:
+    build: ./ingest
+    image: pulse-ingest:latest
+    restart: unless-stopped
+    environment:
+      PULSE_DATABASE_URL: *database-url
+      PULSE_API_KEYS: ${PULSE_API_KEYS:?set PULSE_API_KEYS in .env (see .env.example)}
+      PULSE_ADMIN_PASSWORD_HASH: ${PULSE_ADMIN_PASSWORD_HASH:?set PULSE_ADMIN_PASSWORD_HASH in .env (see .env.example)}
+      PULSE_SESSION_SECRET: ${PULSE_SESSION_SECRET:?set PULSE_SESSION_SECRET in .env (see .env.example)}
+      # Optional; passed through from .env when set there, left at the API's
+      # default otherwise (docs/setup.md, Configuration reference).
+      PULSE_ADMIN_USERNAME:
+      PULSE_SESSION_TTL_HOURS:
+      PULSE_COOKIE_SECURE:
+      PULSE_LOGIN_MAX_FAILURES:
+      PULSE_LOGIN_WINDOW_MINUTES:
+      PULSE_ALERT_INTERVAL_SECONDS:
+      PULSE_SMTP_HOST:
+      PULSE_SMTP_PORT:
+      PULSE_SMTP_SECURITY:
+      PULSE_SMTP_USERNAME:
+      PULSE_SMTP_PASSWORD:
+      PULSE_ALERT_EMAIL_FROM:
+      PULSE_ALERT_EMAIL_TO:
+      PULSE_SLACK_WEBHOOK_URL:
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    # Health: the image's HEALTHCHECK polls /health every 10s.
+    # No ports: the image trusts X-Forwarded-For from anyone who can reach
+    # port 8000, which is safe only while the proxy is the sole way in.
+    logging: *logging
+
+  web:
+    build: ./dashboard
+    image: pulse-dashboard:latest
+    restart: unless-stopped
+    environment:
+      # ":80" serves plain HTTP; a domain name gets a Let's Encrypt
+      # certificate and HTTPS (ports 80 and 443 must be reachable for that).
+      PULSE_SITE_ADDRESS: ${PULSE_SITE_ADDRESS:-:80}
+      PULSE_API_UPSTREAM: api:8000
+    ports:
+      - "${PULSE_HTTP_PORT:-80}:80"
+      - "${PULSE_HTTPS_PORT:-443}:443"
+      - "${PULSE_HTTPS_PORT:-443}:443/udp"   # HTTP/3
+    volumes:
+      # Certificates and their account key. Keep this volume: losing it means
+      # asking Let's Encrypt again, which limits how often you can.
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    # Health: the image's HEALTHCHECK asks Caddy on an internal port.
+    logging: *logging
+
+volumes:
+  db-data:
+  caddy-data:
+  caddy-config:
