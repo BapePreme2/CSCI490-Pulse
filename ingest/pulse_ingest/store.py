@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Literal, Protocol
 
@@ -359,6 +360,26 @@ _HOST_ID = "SELECT id FROM hosts WHERE hostname = %s"
 
 _ENABLED_RULE_IDS = "SELECT id FROM alert_rules WHERE enabled"
 
+# Retention (STORE-04). One batch of one metric's samples older than the
+# cutoff: the oldest first, read in order from metric_values_metric_ts_idx
+# (metric_id, ts), so a prune cut short leaves a clean cutoff rather than
+# holes; then a delete by physical row address (a TID scan; `ctid IN (...)`
+# would be planned as a join). Samples are never updated, so the addresses
+# can't change in between.
+_PRUNE_METRIC_IDS = "SELECT id FROM metrics ORDER BY id"
+
+_PRUNE_BATCH = """
+DELETE FROM metric_values
+WHERE ctid = ANY (ARRAY(
+    SELECT ctid FROM metric_values
+    WHERE metric_id = %s AND ts < to_timestamp(%s)
+    ORDER BY ts
+    LIMIT %s
+))
+"""
+
+_COUNT_BEFORE = "SELECT count(*) FROM metric_values WHERE ts < to_timestamp(%s)"
+
 
 @dataclass(frozen=True)
 class WriteResult:
@@ -552,6 +573,18 @@ class RuleStore(Protocol):
 
     def delete_rule(self, rule_id: int) -> bool:
         """False if it didn't exist. Its alerts are kept (rule_id SET NULL)."""
+
+
+class PruneStore(Protocol):
+    def prune_samples(
+        self, before: float, batch_size: int, should_stop: Callable[[], bool] = lambda: False
+    ) -> int:
+        """Delete every sample older than `before`; returns how many."""
+        ...
+
+    def vacuum_samples(self) -> None: ...
+
+    def count_samples_before(self, before: float) -> int: ...
 
 
 class Store(MetricStore, QueryStore, RuleStore, Protocol):
@@ -802,6 +835,42 @@ class PostgresMetricStore:
                 applied.append(change)
         return applied
 
+
+    def prune_samples(
+        self, before: float, batch_size: int = 10_000, should_stop: Callable[[], bool] = lambda: False
+    ) -> int:
+        """Delete every sample older than `before` (Unix seconds); returns
+        how many. One metric at a time, `batch_size` rows per transaction,
+        so ingestion and rule evaluation carry on in between and no single
+        transaction holds a day's worth of deletions. Stops early, between
+        batches, once `should_stop()` is true."""
+        with self._pool.connection() as conn:
+            metric_ids = [row[0] for row in conn.execute(_PRUNE_METRIC_IDS).fetchall()]
+        deleted = 0
+        for metric_id in metric_ids:
+            while not should_stop():
+                with self._pool.connection() as conn:
+                    count = conn.execute(_PRUNE_BATCH, (metric_id, before, batch_size)).rowcount
+                deleted += count
+                if count < batch_size:
+                    break
+        return deleted
+
+    def vacuum_samples(self) -> None:
+        """VACUUM (ANALYZE) metric_values, so the space pruned samples took is
+        reused by new ones instead of the table growing. It neither blocks
+        nor waits for writes. VACUUM can't run inside a transaction, hence
+        autocommit, put back before the connection returns to the pool."""
+        with self._pool.connection() as conn:
+            conn.autocommit = True
+            try:
+                conn.execute("VACUUM (ANALYZE) metric_values")
+            finally:
+                conn.autocommit = False
+
+    def count_samples_before(self, before: float) -> int:
+        with self._pool.connection() as conn:
+            return conn.execute(_COUNT_BEFORE, (before,)).fetchone()[0]
 
 def host_down_series(
     rule_id: int, rule_name: str, metric_name: str, operator: str, threshold: float, duration_seconds: int,

@@ -240,7 +240,8 @@ autovacuum marks them visible.
   would be around 34 GB. Nothing deletes old samples yet, so any
   long-running deployment needs the pruning query in the
   [run-book](runbook.md#check-disk-use-and-prune-old-samples), or a
-  retention job. The tags stored as JSONB on every row (and in the natural
+  retention job. (Since added: STORE-04 prunes samples older than 7 days
+  every night, by default.) The tags stored as JSONB on every row (and in the natural
   key) are most of each row's size; storing each distinct series once and
   referring to it by id would shrink that a lot.
 - **Long charts send every sample.** The host page's 24-hour CPU chart is

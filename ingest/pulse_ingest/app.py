@@ -39,6 +39,7 @@ from pulse_ingest.auth import (
 )
 from pulse_ingest.migrate import database_url
 from pulse_ingest.notify import SLACK_ENV_VAR, Channel, EmailChannel, EmailConfig, Notifier, SlackChannel, SlackConfig
+from pulse_ingest.retention import Pruner, RetentionConfig, describe_time
 from pulse_ingest.schemas import AlertRuleIn, LoginIn, MetricBatch
 from pulse_ingest.store import (
     Alert,
@@ -99,6 +100,19 @@ def _notifier() -> Notifier | None:
     return Notifier(channels) if channels else None
 
 
+def _pruner(store: PostgresMetricStore) -> Pruner | None:
+    retention = RetentionConfig.from_env()
+    if not retention.enabled:
+        logger.info("Sample pruning off (PULSE_RETENTION_DAYS=0): metric samples are kept forever")
+        return None
+    pruner = Pruner(store, retention)
+    logger.info(
+        "Sample pruning on: keeping %d days of samples, pruned nightly at %s (next %s)",
+        retention.days, retention.prune_at.strftime("%H:%M"), describe_time(pruner.next_run),
+    )
+    return pruner
+
+
 def _default_cors_origins() -> list[str]:
     raw = os.environ.get("PULSE_CORS_ORIGINS", "http://localhost:5173")
     return [origin.strip() for origin in raw.split(",") if origin.strip()]
@@ -139,6 +153,8 @@ def create_app(
         if owned_store
         else None
     )
+    # Retention (STORE-04), likewise only for the app's own store.
+    pruner = _pruner(owned_store) if owned_store else None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -148,11 +164,15 @@ def create_app(
             notifier.start()
         if evaluator:
             evaluator.start()
+        if pruner:
+            pruner.start()
         try:
             yield
         finally:
-            # Evaluator first, so its last notifications are queued before
-            # the notifier drains and stops.
+            if pruner:
+                pruner.stop()
+            # Evaluator before the notifier, so its last notifications are
+            # queued before the notifier drains and stops.
             if evaluator:
                 evaluator.stop()
             if notifier:

@@ -48,9 +48,12 @@ three 10 MB files each.
 
 With an agent reporting, the running stack used about 100 MB of memory in
 testing: Postgres 41 MB, the API 48 MB, Caddy 12 MB. The images take about
-1 GB of disk, most of it Postgres. Stored samples then grow by about
-780,000 rows per host per day; see
-[Check disk use and prune old samples](runbook.md#check-disk-use-and-prune-old-samples).
+1 GB of disk, most of it Postgres. Samples take about 270 MB per host per
+day, and the API deletes those older than `PULSE_RETENTION_DAYS` (default
+7) every night at `PULSE_PRUNE_TIME` (default 03:00, in `TZ`, UTC unless
+set). That's about 2 GB per host, so a 25 GB disk holds a few hosts; the
+run-book has a
+[sizing table](runbook.md#check-disk-use-and-prune-old-samples).
 
 ## Prerequisites
 
@@ -195,6 +198,7 @@ Every command runs from the repository directory, next to
 | Apply a change to `.env` | `docker compose up -d` (recreates only what changed) |
 | Open a SQL shell | `docker compose exec db psql -U pulse -d pulse` |
 | Run the migrations by hand | `docker compose run --rm migrate` |
+| Delete old samples now | `docker compose exec api python -m pulse_ingest.retention` (`--dry-run` only counts, `--days N` keeps N days) |
 
 `docker compose down --volumes` also deletes the database and the
 certificates. Don't run it on a stack you want to keep.
@@ -279,13 +283,14 @@ scripts/compose-test.sh
 
 It runs the stack the way this page does, under a throwaway project name
 with generated secrets, its own ports, and its own volumes. It takes about
-a minute and makes 11 checks:
+a minute and makes 12 checks:
 
 - a missing required setting is refused with its message
 - `migrate` runs and exits 0, and `db`, `api`, and `web` become healthy
 - only `web` publishes ports
 - container logs are capped, and optional settings left out of `.env`
   stay unset in the API
+- the API's nightly prune uses `PULSE_PRUNE_TIME` and `TZ` from `.env`
 - HTTPS works (with Caddy's own certificate authority for `localhost`),
   and HTTP redirects to it
 - signing in works with a hash that went through `.env`, with a `Secure`

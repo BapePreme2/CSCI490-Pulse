@@ -27,6 +27,7 @@ are the same.
 | Postgres | Docker container `pulse-postgres` | `docker logs pulse-postgres` | `scripts/dev-db.sh status` says `(healthy)` |
 | Ingest API | `uvicorn pulse_ingest.app:app`, exactly **one** process | Its standard output | `curl http://127.0.0.1:8000/health` returns `{"status":"ok",...}` and `GET /hosts` returns `200` |
 | Rule evaluator and notifier | Threads inside the API process | The API's log | No `Alert evaluation skipped` or `Alert evaluation failed` lines |
+| Pruner (STORE-04) | A thread inside the API process, running nightly | The API's log | A `Pruned N sample(s)` line every night |
 | Agent | `pulse-agent`, one per monitored host; on servers, the `pulse-agent` systemd service | Standard output; on servers, `journalctl -u pulse-agent` | Its host is `"online"` in `GET /hosts` |
 | Dashboard | `npm run dev` (Vite) in development | The browser's developer console | Pages load without "Could not reach the ingestion API." |
 
@@ -85,8 +86,9 @@ docker exec pulse-postgres psql -U pulse -d pulse -tAc \
    API hasn't heard from it in 30 seconds.
 3. How many alerts are firing right now (the same number the Alerts page
    shows).
-4. How big the database is. It only grows; see
-   [Pruning old samples](#check-disk-use-and-prune-old-samples).
+4. How big the database is. It levels off once the oldest samples reach
+   the retention period (7 days by default); see
+   [Check disk use and prune old samples](#check-disk-use-and-prune-old-samples).
 
 The API's log should have no `ERROR` lines and no tracebacks, except
 `Database unavailable` ones while Postgres is down. `WARNING` lines for
@@ -183,7 +185,11 @@ knows the restored database's version.
 
 ### Check disk use and prune old samples
 
-Nothing deletes old samples automatically. To see where the space goes:
+The API deletes samples older than `PULSE_RETENTION_DAYS` (default 7) every
+night at `PULSE_PRUNE_TIME` (default 03:00), and logs `Pruned N sample(s)
+older than 7 days ...` when it does
+([Retention](../ingest/README.md#retention-store-04)). Its startup log says
+which setting it's using. To see where the space goes:
 
 ```sql
 SELECT count(*) AS samples,
@@ -193,19 +199,37 @@ SELECT count(*) AS samples,
 FROM metric_values;
 ```
 
-To delete samples older than 30 days:
+`oldest` should be no older than the retention period plus a day (the
+time until tonight's prune).
 
-```sql
-DELETE FROM metric_values WHERE ts < now() - interval '30 days';
-VACUUM ANALYZE metric_values;
+How much disk the samples need, at about 270 MB per host per day
+([OPS-06](ops-06-load-test.md)), counting the extra day before each night's
+prune:
+
+| `PULSE_RETENTION_DAYS` | 1 host | 3 hosts | 5 hosts |
+| --- | --- | --- | --- |
+| 2 | 0.8 GB | 2.4 GB | 4 GB |
+| 7 (default) | 2.2 GB | 6.5 GB | 11 GB |
+| 14 | 4.1 GB | 12 GB | 20 GB |
+| 30 | 8.4 GB | 25 GB | 42 GB |
+
+To keep a different amount, set `PULSE_RETENTION_DAYS` and restart the API.
+It can't be less than 2: rule windows reach back as far as a rule's
+duration plus its baseline, at most 24 hours each. `0` keeps everything.
+To free space now, without waiting for the night (after lowering the
+setting, or with the disk filling up):
+
+```bash
+(cd ingest && .venv/bin/python -m pulse_ingest.retention --dry-run)     # how many would go
+(cd ingest && .venv/bin/python -m pulse_ingest.retention --days 3)      # delete all but the last 3 days
 ```
 
-`VACUUM` makes the freed space reusable for new samples without shrinking
-the files on disk; `VACUUM FULL` returns it to the operating system but
-locks the table, and with it ingestion, while it runs. Keep at least two
-days: rule windows reach back as far as a rule's duration plus its
-baseline, at most 24 hours each, and the dashboard's longest chart range is
-7 days. Alert history lives in `alerts` and is not affected.
+Each prune ends with `VACUUM`, which makes the freed space reusable for new
+samples without shrinking the files on disk. `VACUUM FULL metric_values`
+returns it to the operating system, but locks the table, and with it
+ingestion, while it runs, which can take minutes on a large table. Agents
+ride out up to about 16 minutes in their buffers. Alert history lives in `alerts` and is
+not affected.
 
 ## When something goes wrong
 
@@ -430,7 +454,15 @@ or firewall may already block it.
 
 ### The database is growing too large
 
-See [Check disk use and prune old samples](#check-disk-use-and-prune-old-samples).
+1. The API's startup log should say `Sample pruning on: keeping 7 days of
+   samples, ...`. `Sample pruning off` means `PULSE_RETENTION_DAYS=0`.
+2. Each night should log `Pruned N sample(s) ...`. A `Sample pruning
+   skipped` or `Sample pruning failed` line instead says why it didn't.
+   The API also has to be running at `PULSE_PRUNE_TIME`.
+3. If pruning works and the disk is still too small, keep fewer days or
+   prune now: see
+   [Check disk use and prune old samples](#check-disk-use-and-prune-old-samples).
+
 For scale: one host sending 90 metrics every 10 seconds adds about 780,000
 rows a day.
 
@@ -451,6 +483,11 @@ The lines worth knowing, and what they mean.
 | `Database unavailable` (ERROR) + traceback | A request failed because Postgres is down; it was answered with `503`. |
 | `psycopg.pool: error connecting in 'pool-1': ...` (WARNING) | The connection pool is still trying to reach Postgres. |
 | `Alert evaluation failed` + traceback | A bug. The evaluator keeps running; report it with the traceback. |
+| `Sample pruning on: keeping 7 days of samples, pruned nightly at 03:00 (next 2026-12-07 03:00 PST)` | The retention setting, at startup. |
+| `Sample pruning off (PULSE_RETENTION_DAYS=0): metric samples are kept forever` | Nothing is ever deleted; the database grows by about 270 MB per host per day. |
+| `Pruned N sample(s) older than 7 days (before ...) in 1.3s` | The nightly prune ran. |
+| `Sample pruning skipped, database unavailable: ...` (WARNING) | Postgres was down at the prune time; the next night deletes both days' share. |
+| `Sample pruning failed` + traceback | A bug. Pruning tries again the next night; report it with the traceback. |
 | `Alert evaluation took 12.3s, longer than its 10s interval; ...` (WARNING) | Rules are being checked less often than configured; see [above](#the-api-logs-alert-evaluation-took-s-longer-than-its-10s-interval). |
 | `No API keys configured (PULSE_API_KEYS); all agent requests will be rejected` | `PULSE_API_KEYS` is empty. |
 | `Dashboard login off: no PULSE_ADMIN_PASSWORD_HASH or PULSE_ADMIN_PASSWORD set, so the dashboard and rule endpoints are open to anyone who can reach the API` (WARNING) | Sign-in is off. Fine on a development machine; on a server, set `PULSE_ADMIN_PASSWORD_HASH`. |

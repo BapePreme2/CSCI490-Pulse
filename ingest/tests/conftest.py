@@ -65,3 +65,11 @@ def _no_dashboard_sign_in_from_the_shell(monkeypatch):
         "PULSE_LOGIN_WINDOW_MINUTES",
     ):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_retention_settings_from_the_shell(monkeypatch):
+    """Retention tests start from the defaults (7 days, 03:00), whatever the
+    developer's shell exports."""
+    for name in ("PULSE_RETENTION_DAYS", "PULSE_PRUNE_TIME"):
+        monkeypatch.delenv(name, raising=False)

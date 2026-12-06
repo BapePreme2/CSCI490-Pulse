@@ -263,6 +263,9 @@ Environment variables, read at startup.
 | `PULSE_LOGIN_MAX_FAILURES` | `5` | Failed sign-ins allowed per client address per window, after which it gets `429` until the oldest one ages out. |
 | `PULSE_LOGIN_WINDOW_MINUTES` | `15` | That window. |
 | `PULSE_ALERT_INTERVAL_SECONDS` | `10` | How often every enabled rule is evaluated. |
+| `PULSE_RETENTION_DAYS` | `7` | Samples older than this many days are deleted every night: at least 2, or `0` to keep everything. Each host adds about 270 MB a day. See [Retention](../ingest/README.md#retention-store-04). |
+| `PULSE_PRUNE_TIME` | `03:00` | When that happens, as a 24-hour time in the API's time zone. |
+| `TZ` | the machine's | The API's time zone, e.g. `America/Los_Angeles`, for `PULSE_PRUNE_TIME` and log timestamps. UTC in the Docker image unless set. |
 | `PULSE_SMTP_HOST` | unset (email off) | SMTP server. Email needs this, `PULSE_ALERT_EMAIL_FROM`, and `PULSE_ALERT_EMAIL_TO`. |
 | `PULSE_ALERT_EMAIL_FROM` | | Sender, e.g. `Pulse <alerts@example.com>`. |
 | `PULSE_ALERT_EMAIL_TO` | | Recipients, comma-separated. |

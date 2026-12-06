@@ -150,8 +150,9 @@ fi
 hash="$(printf '%s\n' "$PASSWORD" | docker run --rm -i "$image" python -m pulse_ingest.auth hash-password)"
 [[ "$hash" == scrypt\$* ]] || fail "hash-password printed: $hash"
 
-# Optional settings: a TTL, to check it reaches the API; SMTP and the rest
-# are left out, to check they stay unset rather than empty.
+# Optional settings: a session length, a prune time, and a time zone, to
+# check they reach the API; SMTP and the rest are left out, to check they
+# stay unset rather than empty.
 cat > "$ENV_FILE" << EOF
 PULSE_DB_PASSWORD=db$RANDOM$RANDOM$RANDOM
 PULSE_API_KEYS=$API_KEY
@@ -161,6 +162,8 @@ PULSE_SITE_ADDRESS=localhost
 PULSE_HTTP_PORT=$HTTP_PORT
 PULSE_HTTPS_PORT=$HTTPS_PORT
 PULSE_SESSION_TTL_HOURS=2
+PULSE_PRUNE_TIME=04:30
+TZ=America/Los_Angeles
 EOF
 compose config --quiet || fail "docker compose config rejected the filled-in settings"
 ok "docker-compose.yml valid with a filled-in .env ($("${COMPOSE[@]}" version --short 2>/dev/null || echo compose))"
@@ -202,6 +205,11 @@ for name in PULSE_SMTP_HOST PULSE_ADMIN_USERNAME PULSE_SLACK_WEBHOOK_URL PULSE_C
   ! grep -q "^$name=" <<< "$env_out" || fail "$name is set in the API container though .env leaves it out"
 done
 ok "container logs capped (10m x 3); optional settings left out of .env stay unset in the API"
+
+pruning="$(compose logs --no-color api | grep -o 'Sample pruning on: .*' | head -1)"
+[[ "$pruning" == "Sample pruning on: keeping 7 days of samples, pruned nightly at 04:30 (next "*" 04:30 P"[SD]"T)" ]] \
+  || fail "the API's pruning line doesn't show PULSE_PRUNE_TIME and TZ from .env: ${pruning:-none}"
+ok "the API prunes nightly with PULSE_PRUNE_TIME and TZ from .env: ${pruning#Sample pruning on: }"
 
 # 4. Through the proxy, over HTTPS (Caddy's local CA, since the site is
 #    "localhost"; a real domain gets a Let's Encrypt certificate instead).

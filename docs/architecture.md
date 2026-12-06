@@ -402,11 +402,12 @@ rather than as a separate service, which keeps deployment to a single
 - **One account.** Dashboard sign-in has a single admin user, configured
   by environment variables: no per-user accounts, roles, or audit trail of
   who changed a rule.
-- **No retention or downsampling.** `metric_values` grows by every sample
-  forever: about 270 MB per host per day at 90 series every 10 seconds.
-  The run-book has the manual query to prune old data; an automatic
-  retention job would come before any long-running deployment. Long chart
-  ranges also send every sample (4.3 MB for 24 hours of one host's CPU).
+- **Retention, but no downsampling.** Samples are kept at full resolution
+  until the nightly prune deletes them (STORE-04; 7 days by default, about
+  2 GB per host at 90 series every 10 seconds). There's no long-term,
+  lower-resolution history: a year of hourly averages would need a rollup
+  table. Long chart ranges also send every sample (4.3 MB for 24 hours of
+  one host's CPU).
 - **Capacity.** One API process keeps up with about 1,500 hosts reporting
   every 10 seconds, limited by its own Python CPU, and a rule-evaluation
   pass over 500 hosts takes 1.9 s with the load test's rule set

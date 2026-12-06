@@ -50,7 +50,8 @@ docker compose up -d --build
   outages, and runs under systemd or in Docker.
 - **Ingests** batches over an API-key-authenticated HTTP API, validated and
   written in one transaction, idempotently, so retried batches are stored
-  once.
+  once. Samples are kept for a set number of days (7 by default) and
+  pruned every night, so the database stops growing.
 - **Alerts** on threshold rules ("`cpu.usage > 80` for 5 minutes",
   per host or fleet-wide, filtered by tags), anomaly rules ("more than
   3σ above this series' own baseline"), and host-down rules ("no report

@@ -1108,6 +1108,57 @@ before the load stopped.
 - Only series with at least one run are listed. A sample with no baseline
   yet (fewer than 30 samples in its window) is never marked.
 
+## Retention (STORE-04)
+
+The API deletes metric samples older than `PULSE_RETENTION_DAYS` (default
+7) once a night, at `PULSE_PRUNE_TIME` (default `03:00`, in the API's time
+zone: the machine's, or `TZ`). Without it the database only grows: about
+270 MB per host per day at 90 series every 10 seconds (OPS-06).
+
+- **Why 7 days:** it's the dashboard's longest chart range, so every range
+  it offers stays full. It keeps a host to about 2 GB, so a few hosts fit on
+  a small VM's 25 GB disk next to the system and the images. Pruning runs
+  once a night, so up to one extra day is stored before it does.
+- **The minimum is 2 days.** A rule looks back at most its duration plus
+  its baseline, up to 24 hours each; less would cut into what rules
+  evaluate. `0` turns pruning off and keeps everything. Anything else stops
+  the API at startup with a message.
+- **Only samples go.** Hosts, rules, and the alert history stay. A host
+  that has been silent for longer than the retention keeps its row on the
+  fleet page, without readings.
+- **How:** a `Pruner` thread inside the API process (`pulse_ingest/retention.py`),
+  like the rule evaluator. It deletes one metric at a time, oldest first,
+  10,000 rows per transaction, reading each batch from
+  `metric_values_metric_ts_idx` (`store.prune_samples`). Ingestion and rule
+  evaluation carry on between batches, and no transaction holds a night's
+  deletions. Then `VACUUM (ANALYZE) metric_values` makes the freed space
+  reusable for new samples, which keeps the table from growing past the
+  retention. On a scratch database with two days of one host's samples
+  (1.56 million rows), pruning the older day (777,510 rows) took 0.7 s and
+  the vacuum 0.6 s.
+- Nothing is pruned at startup, so an API restarted in the evening doesn't
+  start deleting while it's in use. If Postgres is down at the prune time,
+  the night is skipped (`Sample pruning skipped, database unavailable`) and
+  the next night deletes both days' share. Shutting the API down mid-prune
+  stops it after the current batch.
+- Startup logs the setting: `Sample pruning on: keeping 7 days of samples,
+  pruned nightly at 03:00 (next 2026-12-07 03:00 PST)`, and each run logs
+  `Pruned 777510 sample(s) older than 7 days (before 2026-11-30 03:00 PST)
+  in 1.3s`.
+
+To prune now, or only count what would go. `--days N` overrides the
+setting; here, against three days of one host's samples:
+
+```
+$ python -m pulse_ingest.retention --days 2 --dry-run
+Would delete 777,690 sample(s) older than 2 days (before 2026-12-04 13:58 PST).
+$ python -m pulse_ingest.retention --days 2
+Deleted 777,690 sample(s) older than 2 days (before 2026-12-04 13:58 PST) in 1.3s.
+```
+
+It reads `PULSE_DATABASE_URL` and `PULSE_RETENTION_DAYS` like the API. In
+the Compose stack: `docker compose exec api python -m pulse_ingest.retention`.
+
 ## Smoke test (OPS-02)
 
 One command that checks the whole pipeline end to end, for before a demo or
@@ -1259,6 +1310,7 @@ half-applied. To add one, create the next numbered file, e.g.
 | --- | --- |
 | ALERT-06 host-down alerts | `migrations/007_host_down_rules.sql`, `pulse_ingest/schemas.py` (`host_down` kind, `_host_down_defaults`, `_check_kind`), `pulse_ingest/store.py` (`host_down_series`, `RETIRED_AFTER_SECONDS`, `_RULE_SERIES_QUERY`), `pulse_ingest/alerts.py` (`_evaluate`, `RuleEvaluator.evaluate_once`), `tests/test_alerts.py`, `tests/test_alert_store.py`, `tests/test_schemas.py`, `tests/test_rule_endpoints.py` |
 | ALERT-07 host-down notifications (API side) | `pulse_ingest/notify.py` (`describe`, `_condition`, `_silence`), `tests/test_notify.py`; UI in `dashboard/` |
+| STORE-04 nightly pruning of old samples | `pulse_ingest/retention.py` (`RetentionConfig`, `next_prune_time`, `Pruner`, the CLI), `pulse_ingest/store.py` (`prune_samples`, `vacuum_samples`, `count_samples_before`), `pulse_ingest/app.py` (`_pruner`, lifespan), `tests/test_retention.py`; Compose settings in `docker-compose.yml`, `.env.example` |
 
 ## Task mapping (Week 12)
 

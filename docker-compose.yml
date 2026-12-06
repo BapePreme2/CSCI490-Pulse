@@ -79,6 +79,11 @@ services:
       PULSE_LOGIN_MAX_FAILURES:
       PULSE_LOGIN_WINDOW_MINUTES:
       PULSE_ALERT_INTERVAL_SECONDS:
+      PULSE_RETENTION_DAYS:
+      PULSE_PRUNE_TIME:
+      # The API's time zone: for PULSE_PRUNE_TIME and log timestamps (UTC
+      # unless set, e.g. America/Los_Angeles).
+      TZ:
       PULSE_SMTP_HOST:
       PULSE_SMTP_PORT:
       PULSE_SMTP_SECURITY:
