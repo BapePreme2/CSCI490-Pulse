@@ -3,9 +3,10 @@ evaluation -> alert -> email and Slack notifications.
 
 Runs the real agent CLI and the real API as separate processes against a
 throwaway database, and drives them only through the interfaces a deployment
-uses: the agent's config file, the REST API (POST/PUT/DELETE /rules,
-GET /hosts, GET /alerts), and real SMTP and webhook deliveries to local
-stand-ins. Prints one line per check and exits 0 if all pass.
+uses: the agent's config file, the REST API (signed in through POST
+/auth/login, then POST/PUT/DELETE /rules, GET /hosts, GET /alerts), and real
+SMTP and webhook deliveries to local stand-ins. Prints one line per check
+and exits 0 if all pass.
 
     scripts/smoke-test.sh            # from the repo root
     python -m pulse_ingest.smoke     # the same, from ingest/ with its venv active
@@ -19,6 +20,7 @@ from __future__ import annotations
 import argparse
 import email
 import email.policy
+import http.cookiejar
 import json
 import os
 import secrets
@@ -149,7 +151,11 @@ class Smoke:
         self.db_name = f"pulse_smoke_{secrets.token_hex(4)}"
         self.db_created = False
         self.api_key = secrets.token_urlsafe(16)
+        self.dashboard_password = secrets.token_urlsafe(16)
         self.api_url = ""
+        # Keeps the session cookie between requests, like the dashboard's browser.
+        self.cookies = http.cookiejar.CookieJar()
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cookies))
         self.processes: list[subprocess.Popen] = []
         self.smtp = SmtpSink()
         self.smtp_controller = None
@@ -163,6 +169,7 @@ class Smoke:
         self.check(self.create_database)
         self.check(self.start_sinks)
         self.check(self.start_api)
+        self.check(self.sign_in)
         self.check(self.start_agent)
         rule_id = self.check(self.create_rule)
         alert_id = self.check(lambda: self.wait_until_fired(rule_id))
@@ -218,6 +225,9 @@ class Smoke:
             "PULSE_ALERT_EMAIL_FROM": "pulse@smoke.test",
             "PULSE_ALERT_EMAIL_TO": "oncall@smoke.test",
             "PULSE_SLACK_WEBHOOK_URL": self.webhook.url,
+            "PULSE_ADMIN_USERNAME": "admin",
+            "PULSE_ADMIN_PASSWORD": self.dashboard_password,
+            "PULSE_SESSION_SECRET": secrets.token_urlsafe(32),
         }
         api = self.spawn(
             "api",
@@ -236,6 +246,21 @@ class Smoke:
 
         self.wait(healthy, "the API to answer GET /health")
         return f"API healthy on :{port} (email and Slack notifications on)", None
+
+    def sign_in(self):
+        try:
+            self.request("GET", "/hosts")
+        except SmokeFailure as exc:
+            if " answered 401" not in str(exc):
+                raise
+        else:
+            raise SmokeFailure("GET /hosts answered without a session; dashboard sign-in isn't enforced")
+        session = self.request("POST", "/auth/login", {"username": "admin", "password": self.dashboard_password})
+        if not any(cookie.name == "pulse_session" for cookie in self.cookies):
+            raise SmokeFailure("POST /auth/login set no pulse_session cookie")
+        if self.request("GET", "/auth/session")["username"] != session["username"]:
+            raise SmokeFailure("GET /auth/session doesn't recognize the new session")
+        return "GET /hosts refused without a session (401); signed in through POST /auth/login", None
 
     def start_agent(self):
         config = self.workdir / "agent.yaml"
@@ -343,7 +368,7 @@ class Smoke:
             self.api_url + path, data=data, method=method, headers={"Content-Type": "application/json"}
         )
         try:
-            with urllib.request.urlopen(req, timeout=5) as response:
+            with self.opener.open(req, timeout=5) as response:
                 text = response.read()
         except urllib.error.HTTPError as exc:
             raise SmokeFailure(f"{method} {path} answered {exc.code}: {exc.read(300).decode('utf-8', 'replace')}")

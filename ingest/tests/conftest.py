@@ -47,3 +47,21 @@ def webhook_sink():
     sink.start()
     yield sink
     sink.stop()
+
+
+@pytest.fixture(autouse=True)
+def _no_dashboard_sign_in_from_the_shell(monkeypatch):
+    """Tests decide for themselves whether dashboard sign-in is on: a
+    password or sign-in setting exported in the developer's shell would
+    otherwise lock the endpoint tests out (or loosen the auth tests)."""
+    for name in (
+        "PULSE_ADMIN_USERNAME",
+        "PULSE_ADMIN_PASSWORD",
+        "PULSE_ADMIN_PASSWORD_HASH",
+        "PULSE_SESSION_SECRET",
+        "PULSE_SESSION_TTL_HOURS",
+        "PULSE_COOKIE_SECURE",
+        "PULSE_LOGIN_MAX_FAILURES",
+        "PULSE_LOGIN_WINDOW_MINUTES",
+    ):
+        monkeypatch.delenv(name, raising=False)

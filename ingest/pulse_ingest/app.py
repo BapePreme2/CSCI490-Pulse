@@ -31,6 +31,7 @@ from pulse_ingest.anomaly import (
 from pulse_ingest.auth import (
     SESSION_COOKIE,
     DashboardAuth,
+    LoginRateLimiter,
     Session,
     extract_bearer_token,
     is_valid_key,
@@ -58,7 +59,13 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 
 logger = logging.getLogger(__name__)
 
+# Agents authenticate with an API key, on these paths only.
 AGENT_PATHS = {"/metrics"}
+# Reachable without a session even when dashboard sign-in is on (SEC-04).
+# Every other path, including FastAPI's /docs and /openapi.json and paths
+# that don't exist, needs one: an allowlist, so a new endpoint is protected
+# by default.
+PUBLIC_PATHS = {"/health", "/auth/login", "/auth/logout", "/auth/session"}
 
 DEFAULT_HISTORY_RANGE_SECONDS = 3600
 MAX_HISTORY_RANGE_SECONDS = 30 * 24 * 3600
@@ -102,6 +109,7 @@ def create_app(
     store: Store | None = None,
     cors_origins: Iterable[str] | None = None,
     dashboard_auth: DashboardAuth | None = None,
+    login_limiter: LoginRateLimiter | None = None,
 ) -> FastAPI:
     keys = frozenset(api_keys) if api_keys is not None else load_api_keys()
     if not keys:
@@ -111,7 +119,11 @@ def create_app(
     if auth.configured:
         logger.info("Dashboard login on for user %r", auth.username)
     else:
-        logger.warning("Dashboard login off: no PULSE_ADMIN_PASSWORD_HASH or PULSE_ADMIN_PASSWORD set")
+        logger.warning(
+            "Dashboard login off: no PULSE_ADMIN_PASSWORD_HASH or PULSE_ADMIN_PASSWORD set, so the "
+            "dashboard and rule endpoints are open to anyone who can reach the API"
+        )
+    limiter = login_limiter if login_limiter is not None else LoginRateLimiter.from_env()
 
     origins = list(cors_origins) if cors_origins is not None else _default_cors_origins()
 
@@ -151,8 +163,9 @@ def create_app(
     app = FastAPI(title="Pulse Ingest", version=__version__, lifespan=lifespan)
 
     @app.middleware("http")
-    async def require_api_key(request: Request, call_next):
-        if request.url.path.rstrip("/") in AGENT_PATHS:
+    async def authenticate(request: Request, call_next):
+        path = request.url.path.rstrip("/")
+        if path in AGENT_PATHS:
             token = extract_bearer_token(request.headers.get("authorization"))
             if token is None or not is_valid_key(token, keys):
                 return JSONResponse(
@@ -160,13 +173,18 @@ def create_app(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     headers={"WWW-Authenticate": "Bearer"},
                 )
+        elif auth.configured and path not in PUBLIC_PATHS:
+            # Dashboard endpoints (SEC-04): a valid session cookie, checked
+            # before the request reaches any handler or reads its body.
+            if auth.verify(request.cookies.get(SESSION_COOKIE)) is None:
+                return JSONResponse({"detail": "Sign in required"}, status_code=status.HTTP_401_UNAUTHORIZED)
         return await call_next(request)
 
     # Added after the auth middleware above so it wraps outermost: Starlette's
     # add_middleware() inserts at the front of the middleware list, so the
     # *last* middleware added ends up outermost. CORS must be outermost so it
     # can directly answer a browser's preflight OPTIONS request before that
-    # request ever reaches require_api_key, and so it wraps every response,
+    # request ever reaches authenticate, and so it wraps every response,
     # including 401/404/503 ones, so the browser's JS is allowed to read
     # error bodies too. Credentials are allowed so the dashboard's session
     # cookie travels with its requests when it runs on its own origin in dev.
@@ -186,25 +204,41 @@ def create_app(
     # HttpOnly cookie, so the dashboard's JavaScript never handles it.
 
     @app.post("/auth/login")
-    def login(credentials: LoginIn, response: Response) -> dict:
+    def login(credentials: LoginIn, request: Request, response: Response) -> dict:
         if not auth.configured:
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Dashboard login is not set up on the server (PULSE_ADMIN_PASSWORD_HASH)",
             )
+        # Behind a reverse proxy this is the real client only if uvicorn
+        # runs with --proxy-headers (see the README).
+        client = request.client.host if request.client else "unknown"
+        wait = limiter.retry_after(client)
+        if wait is not None:
+            # Checked before the password, so a locked-out client can't keep
+            # guessing, or keep the API busy hashing.
+            logger.warning("Dashboard sign-in from %s refused: too many failed attempts", client)
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many failed sign-in attempts; try again later",
+                headers={"Retry-After": str(math.ceil(wait))},
+            )
         if not auth.authenticate(credentials.username, credentials.password):
-            logger.warning("Failed dashboard sign-in for user %r", credentials.username[:64])
+            limiter.record_failure(client)
+            logger.warning("Failed dashboard sign-in for user %r from %s", credentials.username[:64], client)
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Wrong username or password")
+        limiter.reset(client)
         token, session = auth.issue(credentials.username)
         response.set_cookie(
             SESSION_COOKIE,
             token,
             max_age=int(auth.ttl_seconds),
             path="/",
+            secure=auth.secure_cookie(request.url.scheme),
             httponly=True,
             samesite="lax",
         )
-        logger.info("Dashboard sign-in: %s", session.username)
+        logger.info("Dashboard sign-in: %s from %s", session.username, client)
         return _session_dict(session)
 
     @app.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
@@ -212,7 +246,13 @@ def create_app(
         if auth.revoke(request.cookies.get(SESSION_COOKIE)):
             logger.info("Dashboard sign-out")
         response = Response(status_code=status.HTTP_204_NO_CONTENT)
-        response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="lax")
+        response.delete_cookie(
+            SESSION_COOKIE,
+            path="/",
+            secure=auth.secure_cookie(request.url.scheme),
+            httponly=True,
+            samesite="lax",
+        )
         return response
 
     @app.get("/auth/session")
@@ -406,8 +446,9 @@ def create_app(
                 result.append((s, points))
         return start, end, result
 
-    # --- alert rules (ALERT-05). Like the read endpoints, these need no API
-    # key: the dashboard is the client, and it has no credentials of its own.
+    # --- alert rules (ALERT-05). Like the read endpoints, these take no API
+    # key: the dashboard is the client, signed in with a session cookie when
+    # sign-in is on (checked in the authenticate middleware, SEC-04).
 
     @app.get("/rules")
     def list_rules() -> dict:
@@ -462,7 +503,8 @@ def create_app(
         logger.info("Alert rule %d deleted", rule_id)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
-    # --- alert history (DASH-09). No API key, like the endpoints above.
+    # --- alert history (DASH-09). A session, not an API key, like the
+    # endpoints above.
 
     @app.get("/alerts")
     def alert_history(

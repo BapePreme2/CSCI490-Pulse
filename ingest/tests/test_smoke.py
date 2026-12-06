@@ -36,8 +36,8 @@ def test_the_smoke_test_passes_end_to_end():
 
     assert result.returncode == 0, result.stdout + result.stderr
     lines = result.stdout.splitlines()
-    assert lines[-1].startswith("PASS: 11 checks in ")
-    assert sum(line.startswith("  ok ") for line in lines) == 11
+    assert lines[-1].startswith("PASS: 12 checks in ")
+    assert sum(line.startswith("  ok ") for line in lines) == 12
     assert any("resolved (recovered)" in line for line in lines)
     assert smoke_databases() == before, "the scratch database should be dropped"
 
@@ -56,7 +56,7 @@ def test_a_failed_check_says_which_shows_the_logs_and_still_cleans_up(monkeypatc
     out = capsys.readouterr().out
     assert "  FAIL " in out and "rule rejected (simulated)" in out
     assert "--- api.log" in out and "--- agent.log" in out
-    assert out.rstrip().splitlines()[-1].startswith("FAIL after 4 passing checks")
+    assert out.rstrip().splitlines()[-1].startswith("FAIL after 5 passing checks")
     (run,) = runs
     assert all(proc.poll() is not None for proc in run.processes), "API and agent should be stopped"
     assert run.db_name not in smoke_databases()

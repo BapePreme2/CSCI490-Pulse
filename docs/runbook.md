@@ -267,6 +267,26 @@ shows `relation "..." does not exist` or `column "..." does not exist`
 (with `Alert evaluation failed` every cycle), the database is missing some
 or all of its migrations: `(cd ingest && .venv/bin/python -m pulse_ingest.migrate)`.
 
+### Locked out of the dashboard
+
+- **"Wrong username or password."** The username is `PULSE_ADMIN_USERNAME`
+  (default `admin`). To set a new password, run `python -m
+  pulse_ingest.auth hash-password` in `ingest/`, put the output in
+  `PULSE_ADMIN_PASSWORD_HASH`, and restart the API. That also signs out
+  every existing session.
+- **"Too many sign-in attempts."** Five failures from one address within 15
+  minutes lock that address out until the oldest failure is 15 minutes old.
+  Wait, or restart the API, which clears the count.
+- **"Sign-in isn't set up on the server."** The API has no password; set
+  `PULSE_ADMIN_PASSWORD_HASH`.
+- **Signed in, but sent straight back to the sign-in page.** The browser
+  isn't keeping the cookie. Behind HTTPS this works as is. Over plain HTTP
+  to a non-local address, a `Secure` cookie is dropped, so check that
+  `PULSE_COOKIE_SECURE` isn't `true`. In development, load the dashboard
+  from `localhost`, not `127.0.0.1`, since the API is at `localhost`.
+- **Everyone is signed out after a restart.** Set `PULSE_SESSION_SECRET` so
+  sessions survive restarts.
+
 ### The dashboard says "Could not reach the ingestion API."
 
 1. **Is the API up?** `curl http://127.0.0.1:8000/health`.
@@ -430,10 +450,11 @@ The lines worth knowing, and what they mean.
 | `Alert evaluation failed` + traceback | A bug. The evaluator keeps running; report it with the traceback. |
 | `Alert evaluation took 12.3s, longer than its 10s interval; ...` (WARNING) | Rules are being checked less often than configured; see [above](#the-api-logs-alert-evaluation-took-s-longer-than-its-10s-interval). |
 | `No API keys configured (PULSE_API_KEYS); all agent requests will be rejected` | `PULSE_API_KEYS` is empty. |
-| `Dashboard login off: no PULSE_ADMIN_PASSWORD_HASH or PULSE_ADMIN_PASSWORD set` (WARNING) | Nobody can sign in to the dashboard. |
+| `Dashboard login off: no PULSE_ADMIN_PASSWORD_HASH or PULSE_ADMIN_PASSWORD set, so the dashboard and rule endpoints are open to anyone who can reach the API` (WARNING) | Sign-in is off. Fine on a development machine; on a server, set `PULSE_ADMIN_PASSWORD_HASH`. |
 | `PULSE_SESSION_SECRET not set; dashboard sessions end whenever the API restarts` (WARNING) | Set `PULSE_SESSION_SECRET` to keep people signed in across restarts. |
-| `Failed dashboard sign-in for user '<name>'` (WARNING) | A wrong username or password. Many in a row from one place is someone guessing. |
-| `Dashboard sign-in: <name>` / `Dashboard sign-out` | Someone signed in or out. |
+| `Failed dashboard sign-in for user '<name>' from <address>` (WARNING) | A wrong username or password. |
+| `Dashboard sign-in from <address> refused: too many failed attempts` (WARNING) | That address hit `PULSE_LOGIN_MAX_FAILURES`; see [Locked out of the dashboard](#locked-out-of-the-dashboard). Many of these is someone guessing. |
+| `Dashboard sign-in: <name> from <address>` / `Dashboard sign-out` | Someone signed in or out. |
 | `Sent <channel> notification for alert N (fired)` | A notification was delivered. |
 | `<channel> notification for alert N (fired) failed, retrying in 5s: ...` | A delivery failed and will be retried. |
 | `Giving up on <channel> notification for alert N ...` (ERROR) | It failed three times and was dropped. |

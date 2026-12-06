@@ -116,6 +116,45 @@ How it works:
   so a copied cookie stops working too. The API runs as one process, so one
   revocation list covers every request.
 
+### Sessions required (SEC-04)
+
+With a password configured, every path needs a valid session except
+`/health`, the three `/auth/*` endpoints, and `/metrics` (which takes the
+agent API key instead). That's an allowlist, so the dashboard and rule
+endpoints, FastAPI's `/docs` and `/openapi.json`, and any path that doesn't
+exist all answer `401 {"detail": "Sign in required"}` without a session. The
+check runs in the same middleware as the API-key check, before any handler
+runs or any body is read. A session doesn't stand in for an API key or the
+other way round.
+
+With no password configured, sign-in is off: these endpoints are open, as
+before sign-in existed, and the API logs a warning at startup saying so.
+That's meant for development machines (and the test suite); a server should
+always have `PULSE_ADMIN_PASSWORD_HASH`.
+
+**Rate limiting.** Each client address gets `PULSE_LOGIN_MAX_FAILURES`
+(default 5) failed sign-ins per `PULSE_LOGIN_WINDOW_MINUTES` (default 15).
+After that, every attempt from it, even with the right password, gets `429`
+with `Retry-After` (seconds until the oldest failure leaves the window),
+before the password is checked, so a locked-out client can't keep the API
+busy running scrypt either. A successful sign-in clears the address's count;
+malformed requests (`422`) don't count. The counts live in memory (a restart
+clears them), capped at 10,000 addresses.
+
+**Cookie flags.** `HttpOnly` and `SameSite=Lax` always. `Secure` follows
+`PULSE_COOKIE_SECURE`: `auto` (default) sets it when the sign-in request came
+over HTTPS, `true` always, `false` never. Sign-out clears the cookie with the
+same flags.
+
+**Behind a reverse proxy**, run uvicorn with `--proxy-headers
+--forwarded-allow-ips=<the proxy's address>`. Otherwise every request seems
+to come from the proxy, so one person's failed sign-ins lock everyone out,
+and `auto` can't tell the browser used HTTPS.
+
+**CSRF.** A cross-site page can't make the browser send the cookie on a
+`POST`, `PUT`, or `DELETE` (`SameSite=Lax`), and the JSON endpoints only
+accept `Content-Type: application/json`, which a plain HTML form can't send.
+
 ## CORS (for the browser-based dashboard)
 
 The dashboard runs on its own origin (`http://localhost:5173` in dev) and
@@ -176,8 +215,10 @@ Responses:
 
 ## Read endpoints (for the dashboard)
 
-None of these endpoints require an API key, since the dashboard is a
-trusted internal client reading its own database, not an agent.
+None of these endpoints take an API key, since the dashboard is not an
+agent. With sign-in on, they need a session cookie instead (see [Dashboard
+sign-in](#dashboard-sign-in)); without one they answer `401 "Sign in
+required"`.
 
 **`GET /hosts`** -- every known host for the fleet overview page, with:
 
@@ -1057,6 +1098,7 @@ Pulse smoke test: agent -> API -> Postgres -> alert -> email + Slack
   ok      0.1s  scratch database pulse_smoke_9e7a658e created, 4 migrations applied
   ok      0.0s  local SMTP server on :34255, Slack webhook stand-in on :38113
   ok      0.3s  API healthy on :36043 (email and Slack notifications on)
+  ok      0.0s  GET /hosts refused without a session (401); signed in through POST /auth/login
   ok      0.3s  agent reporting as smoke-host: online, 19 series stored
   ok      0.0s  rule #1 created through POST /rules: memory.total > 0 for 3s on smoke-host
   ok      3.3s  alert #1 firing 3.3s later, listed by GET /alerts
@@ -1065,7 +1107,7 @@ Pulse smoke test: agent -> API -> Postgres -> alert -> email + Slack
   ok      0.0s  resolved email and Slack message delivered: '[Pulse] RESOLVED: Smoke test on smoke-host (environment=smoke)'
   ok      2.0s  exactly one email and one Slack message per transition
   ok      0.0s  rule deleted; alert #1 stays in the history
-PASS: 11 checks in 6.9s
+PASS: 12 checks in 6.9s
 ```
 
 How it differs from `tests/test_round_trip.py`, which covers similar

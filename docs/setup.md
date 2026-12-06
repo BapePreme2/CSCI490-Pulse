@@ -70,8 +70,14 @@ the API:
 ```bash
 export PULSE_API_KEYS="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 echo "$PULSE_API_KEYS"              # copy this; the agent needs it in step 4
+export PULSE_ADMIN_PASSWORD_HASH="$(python -m pulse_ingest.auth hash-password)"   # asks for a dashboard password
 uvicorn pulse_ingest.app:app        # http://127.0.0.1:8000
 ```
+
+The dashboard then asks you to sign in as `admin` with that password. Skip
+the `PULSE_ADMIN_PASSWORD_HASH` line and sign-in is off: the dashboard opens
+without asking, and so does the API, to anyone who can reach it. That's fine
+on your own machine, never on a server.
 
 Its log should look like this; notifications stay off until step 7:
 
@@ -147,8 +153,9 @@ npm install
 npm run dev                            # http://localhost:5173
 ```
 
-Open <http://localhost:5173>. The fleet page lists this machine; click it
-for live tiles, the CPU history chart, and the listening ports.
+Open <http://localhost:5173> and sign in (if you set a password in step 2).
+The fleet page lists this machine; click it for live tiles, the CPU history
+chart, and the listening ports.
 
 The dashboard calls the API straight from the browser. It expects the API
 at `http://localhost:8000`, and the API only answers browser requests from
@@ -250,6 +257,9 @@ Environment variables, read at startup.
 | `PULSE_ADMIN_PASSWORD` | unset | The password in plain text instead, hashed at startup. For local demos; `PULSE_ADMIN_PASSWORD_HASH` wins if both are set. |
 | `PULSE_SESSION_SECRET` | random per start | Signs session cookies. Set any long random string so sign-ins survive a restart; changing it signs everyone out. |
 | `PULSE_SESSION_TTL_HOURS` | `12` | How long a sign-in lasts (at most 720). |
+| `PULSE_COOKIE_SECURE` | `auto` | `auto` marks the session cookie `Secure` (HTTPS only) when the sign-in came over HTTPS; `true` always, `false` never. |
+| `PULSE_LOGIN_MAX_FAILURES` | `5` | Failed sign-ins allowed per client address per window, after which it gets `429` until the oldest one ages out. |
+| `PULSE_LOGIN_WINDOW_MINUTES` | `15` | That window. |
 | `PULSE_ALERT_INTERVAL_SECONDS` | `10` | How often every enabled rule is evaluated. |
 | `PULSE_SMTP_HOST` | unset (email off) | SMTP server. Email needs this, `PULSE_ALERT_EMAIL_FROM`, and `PULSE_ALERT_EMAIL_TO`. |
 | `PULSE_ALERT_EMAIL_FROM` | | Sender, e.g. `Pulse <alerts@example.com>`. |
