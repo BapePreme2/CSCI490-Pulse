@@ -91,7 +91,9 @@ export PULSE_SESSION_SECRET="$(python -c 'import secrets; print(secrets.token_ur
   password"` (the same message for a wrong username or a wrong password),
   and `503` means no password is configured.
 - **`GET /auth/session`** returns the same body while the cookie is valid,
-  else `401`.
+  else `401`. With sign-in off (no password configured) it returns
+  `200 {"username": null, "expires_at": null}`, which tells the dashboard to
+  skip its sign-in page.
 - **`POST /auth/logout`** revokes the session and clears the cookie (`204`).
 
 How it works:

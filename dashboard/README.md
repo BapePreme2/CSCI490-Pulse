@@ -33,11 +33,26 @@ npm run build
 - `src/main.tsx` -- entry point; mounts `<App>` inside `BrowserRouter`.
 - `src/App.tsx` -- routes: `/` (fleet overview), `/hosts/:hostname` (a
   single host's page), `/alerts` (alert history), and `/rules` (alert
-  rules).
+  rules), all behind `RequireAuth`; plus `/login`, the sign-in page.
+- `src/auth/AuthContext.tsx` -- `AuthProvider` asks `GET /auth/session` who
+  is signed in when the dashboard loads, and `useAuth()` gives the state
+  (`checking`, `signed-in`, `signed-out`, `not-required` when the API has
+  sign-in switched off, or `unknown` when the check itself failed), plus
+  `signIn` and `signOut`. Any data request answered `401` (an expired or
+  revoked session, or an API that started requiring sign-in) flips it to
+  `signed-out`.
+- `src/auth/RequireAuth.tsx` -- shows "Loading…" during the check, and
+  sends a signed-out visitor to `/login` with the page they wanted (path and
+  query) and the reason in the router state.
+- `src/routes/LoginPage.tsx` -- the sign-in form. Shows the API's reason on
+  a failure (wrong credentials, too many attempts, sign-in not set up, API
+  unreachable) and clears the password; after signing in it returns to the
+  page the user was sent from, or the fleet.
 - `src/layout/AppShell.tsx` -- shared header + content area every route
   renders inside. The header's nav (`Fleet`, `Alerts`, `Alert rules`) uses `NavLink`,
   so the current page's link gets `aria-current="page"` and the accent
-  color.
+  color. On the right, "Signed in as admin" and a Sign out button (hidden
+  when the API has sign-in off).
 - `src/routes/FleetOverviewPage.tsx` -- every known host from `GET /hosts`,
   as a table (hostname linking to its page, a status badge, last-seen, CPU,
   memory), with the same live-polling (`FLEET_POLL_INTERVAL_MS`, 5s) and
@@ -57,7 +72,12 @@ npm run build
   badge instead of showing a second, redundant error message.
 - `src/api/client.ts` -- the API client. Reads `VITE_API_BASE_URL` (default
   `http://localhost:8000`); throws `HostNotFoundError` on a 404 and
-  `ApiError` for anything else non-2xx or unreachable.
+  `ApiError` for anything else non-2xx or unreachable. Every request sends
+  `credentials: "include"`, so the session cookie goes along even though the
+  dev server is a different origin from the API; `onUnauthorized` subscribes
+  to `401`s from the data endpoints. `fetchSession`, `signIn`, and `signOut`
+  wrap the API's `/auth/*` endpoints, and `signIn` turns each failure into a
+  message ready to show.
 - `src/metrics/select.ts` -- picks entries out of a flat metrics list:
   `findWithoutTag(metrics, name, tagKey)` (the one series lacking a specific
   tag, e.g. overall CPU has no `core` tag) and `metricsNamed` (every series
@@ -153,6 +173,12 @@ origin in dev), which needs the API's CORS support -- see
 `ingest/README.md`'s CORS section. If tiles never load and the browser
 console shows a CORS error, check `PULSE_CORS_ORIGINS` on the API side
 matches the URL you're loading the dashboard from.
+
+Sign-in uses a cookie, so the dashboard and the API must be the same *site*:
+`localhost:5173` with `localhost:8000` works (ports don't matter), but
+loading the dashboard from `127.0.0.1:5173` while it calls
+`localhost:8000` doesn't, since the browser won't send a `SameSite=Lax`
+cookie between them. Use `localhost` for both.
 
 ## Notes
 
@@ -299,6 +325,7 @@ and an anomaly alert's card with its baseline.
 | Task | File(s) |
 | --- | --- |
 | ALERT-07 host-down rules and alerts in the UI | `src/components/RuleForm.tsx` (Host down type, Silent for field), `src/rules/form.ts` (`hostDownInputFromForm`, `HOST_DOWN_METRIC`, limits), `src/rules/format.ts` (`describeCondition`), `src/alerts/format.ts` (`silenceSeconds`), `src/routes/AlertsPage.tsx` (Went silent / Silent for), `src/routes/RulesPage.tsx` (`fieldLabel`), `src/api/types.ts` (`RuleKind`); API side in `ingest/` |
+| DASH-11 sign-in page, sign-out, redirect on 401 | `src/auth/AuthContext.tsx`, `src/auth/RequireAuth.tsx`, `src/routes/LoginPage.tsx`, `src/layout/AppShell.tsx` (signed-in user, Sign out), `src/App.tsx` (`/login`, guarded routes), `src/api/client.ts` (`credentials: "include"`, `onUnauthorized`, `fetchSession`, `signIn`, `signOut`); API side in `ingest/` (SEC-03) |
 
 A host-down rule is only a name, a number of seconds of silence, and the
 hosts it covers: the API fixes the rest (`host.silence >= N`, no duration,
@@ -314,3 +341,12 @@ real API, an agent, and a local SMTP server: creating the rule from the
 form, its card (`no report for 30s`), and its alert firing and then
 resolving after the agent was stopped and restarted. The dashboard and the
 email agreed the host was silent for 41s.
+
+The dashboard works whether or not the API requires a session yet: it signs
+in whenever the API has sign-in configured, skips the sign-in page when
+`GET /auth/session` says sign-in is off (or the API has no such endpoint),
+and goes to the sign-in page as soon as any request comes back `401`.
+Checked in headless Chromium against `scripts/demo.sh`: `/rules` sent to
+`/login`, a wrong password's message, signing in returning to `/rules` with
+"Signed in as admin" in the header, the session surviving a reload, and
+Sign out returning to `/login`, after which `/alerts` went there too.

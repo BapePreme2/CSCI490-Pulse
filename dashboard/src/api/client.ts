@@ -53,10 +53,119 @@ export class RuleValidationError extends ApiError {
   }
 }
 
+// --- sessions (DASH-11) ---
+
+type UnauthorizedListener = () => void;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+/** Call `listener` whenever an API request comes back 401, i.e. the session
+ * has expired or was signed out elsewhere. Returns an unsubscribe function. */
+export function onUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+/** fetch() against the API. `credentials: "include"` sends the session cookie
+ * even when the dashboard runs on its own origin (the Vite dev server). */
+function rawApiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  return fetch(`${apiBaseUrl()}${path}`, { ...init, credentials: "include" });
+}
+
+/** rawApiFetch for the data endpoints: a 401 tells the onUnauthorized
+ * listeners, which send the user to the sign-in page. */
+async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const response = await rawApiFetch(path, init);
+  if (response.status === 401) {
+    unauthorizedListeners.forEach((listener) => listener());
+  }
+  return response;
+}
+
+export interface SessionInfo {
+  username: string;
+  /** Unix epoch seconds. */
+  expires_at: number;
+}
+
+export type SessionCheck =
+  | { kind: "signed-in"; session: SessionInfo }
+  | { kind: "signed-out" }
+  /** The API has sign-in switched off (or predates it): no sign-in needed. */
+  | { kind: "not-required" };
+
+/** Who is signed in, according to the session cookie. */
+export async function fetchSession(): Promise<SessionCheck> {
+  let response: Response;
+  try {
+    response = await rawApiFetch("/auth/session");
+  } catch {
+    throw new ApiError("Could not reach the ingestion API.", 0);
+  }
+  if (response.status === 401) return { kind: "signed-out" };
+  if (response.status === 404) return { kind: "not-required" };
+  if (!response.ok) {
+    throw new ApiError(`Request failed with status ${response.status}`, response.status);
+  }
+  const body = (await response.json()) as { username: string | null; expires_at: number | null };
+  if (body.username === null || body.expires_at === null) return { kind: "not-required" };
+  return { kind: "signed-in", session: { username: body.username, expires_at: body.expires_at } };
+}
+
+function retryAfterText(response: Response): string {
+  const seconds = Number(response.headers?.get("Retry-After"));
+  if (!Number.isFinite(seconds) || seconds <= 0) return "Try again in a few minutes.";
+  if (seconds < 90) return `Try again in ${Math.ceil(seconds)} seconds.`;
+  return `Try again in ${Math.ceil(seconds / 60)} minutes.`;
+}
+
+/** Sign in; the API sets the session cookie. Throws an ApiError whose message
+ * is ready to show under the form. */
+export async function signIn(username: string, password: string): Promise<SessionInfo> {
+  let response: Response;
+  try {
+    response = await rawApiFetch("/auth/login", jsonBody("POST", { username, password }));
+  } catch {
+    throw new ApiError("Could not reach the ingestion API.", 0);
+  }
+  if (response.ok) return (await response.json()) as SessionInfo;
+  switch (response.status) {
+    case 401:
+      throw new ApiError("Wrong username or password.", 401);
+    case 422:
+      throw new ApiError("Enter a username and a password.", 422);
+    case 429:
+      throw new ApiError(`Too many sign-in attempts. ${retryAfterText(response)}`, 429);
+    case 503:
+      throw new ApiError(
+        "Sign-in isn't set up on the server. Set PULSE_ADMIN_PASSWORD_HASH for the API.",
+        503,
+      );
+    default:
+      throw new ApiError(`Sign-in failed (status ${response.status}).`, response.status);
+  }
+}
+
+/** Sign out: the API revokes the session and clears the cookie. */
+export async function signOut(): Promise<void> {
+  let response: Response;
+  try {
+    response = await rawApiFetch("/auth/logout", { method: "POST" });
+  } catch {
+    throw new ApiError("Could not reach the ingestion API.", 0);
+  }
+  if (!response.ok) {
+    throw new ApiError(`Sign-out failed (status ${response.status}).`, response.status);
+  }
+}
+
+// --- data endpoints ---
+
 async function getJson<T>(path: string, host: string): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`${apiBaseUrl()}${path}`);
+    response = await apiFetch(path);
   } catch {
     throw new ApiError("Could not reach the ingestion API.", 0);
   }
@@ -73,7 +182,7 @@ async function getJson<T>(path: string, host: string): Promise<T> {
 export async function fetchHosts(): Promise<FleetHost[]> {
   let response: Response;
   try {
-    response = await fetch(`${apiBaseUrl()}/hosts`);
+    response = await apiFetch("/hosts");
   } catch {
     throw new ApiError("Could not reach the ingestion API.", 0);
   }
@@ -160,7 +269,7 @@ async function fieldErrors(response: Response): Promise<FieldError[]> {
 async function ruleRequest(path: string, init?: RequestInit): Promise<Response> {
   let response: Response;
   try {
-    response = await (init ? fetch(`${apiBaseUrl()}${path}`, init) : fetch(`${apiBaseUrl()}${path}`));
+    response = await apiFetch(path, init);
   } catch {
     throw new ApiError("Could not reach the ingestion API.", 0);
   }
@@ -212,7 +321,7 @@ export async function fetchAlerts(filters: AlertFilters = {}): Promise<AlertHist
 
   let response: Response;
   try {
-    response = await fetch(`${apiBaseUrl()}/alerts${query}`);
+    response = await apiFetch(`/alerts${query}`);
   } catch {
     throw new ApiError("Could not reach the ingestion API.", 0);
   }

@@ -12,6 +12,10 @@ import {
   fetchMetricAnomalies,
   fetchMetricHistory,
   fetchRules,
+  fetchSession,
+  onUnauthorized,
+  signIn,
+  signOut,
   updateRule,
 } from "./client";
 import type { AlertRuleInput } from "./types";
@@ -19,6 +23,9 @@ import type { AlertRuleInput } from "./types";
 afterEach(() => {
   vi.unstubAllGlobals();
 });
+
+// Every request sends the session cookie, even cross-origin in dev (DASH-11).
+const WITH_COOKIE = { credentials: "include" };
 
 function mockFetch(response: Partial<Response>) {
   const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({}), ...response });
@@ -46,7 +53,7 @@ describe("fetchLatestMetrics", () => {
 
     await fetchLatestMetrics("a/b");
 
-    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/hosts/a%2Fb/metrics/latest");
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/hosts/a%2Fb/metrics/latest", WITH_COOKIE);
   });
 
   it("throws HostNotFoundError on a 404", async () => {
@@ -79,6 +86,7 @@ describe("fetchMetricAnomalies", () => {
     expect(response).toEqual(empty);
     expect(fetchMock).toHaveBeenCalledWith(
       "http://localhost:8000/hosts/web%201/metrics/cpu.usage/anomalies?start=100&end=200&window=600&sigma=2.5",
+      WITH_COOKIE,
     );
   });
 
@@ -87,7 +95,7 @@ describe("fetchMetricAnomalies", () => {
 
     await fetchMetricAnomalies("web-1", "cpu.usage");
 
-    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/hosts/web-1/metrics/cpu.usage/anomalies");
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/hosts/web-1/metrics/cpu.usage/anomalies", WITH_COOKIE);
   });
 
   it("throws HostNotFoundError for an unknown host", async () => {
@@ -120,7 +128,7 @@ describe("fetchMetricHistory", () => {
 
     await fetchMetricHistory("web-1", "cpu.usage");
 
-    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/hosts/web-1/metrics/cpu.usage");
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/hosts/web-1/metrics/cpu.usage", WITH_COOKIE);
   });
 
   it("includes start/end and escapes the metric name when given", async () => {
@@ -130,6 +138,7 @@ describe("fetchMetricHistory", () => {
 
     expect(fetchMock).toHaveBeenCalledWith(
       "http://localhost:8000/hosts/web-1/metrics/cpu%2Fusage?start=1&end=2",
+      WITH_COOKIE,
     );
   });
 
@@ -168,7 +177,7 @@ describe("fetchHosts", () => {
 
     await fetchHosts();
 
-    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/hosts");
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/hosts", WITH_COOKIE);
   });
 
   it("throws ApiError on a non-2xx status (no per-host 404 case exists here)", async () => {
@@ -204,7 +213,7 @@ describe("fetchHostSummary", () => {
 
     await fetchHostSummary("a/b");
 
-    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/hosts/a%2Fb");
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/hosts/a%2Fb", WITH_COOKIE);
   });
 
   it("throws HostNotFoundError on a 404", async () => {
@@ -239,7 +248,7 @@ describe("alert rule requests", () => {
 
     const rules = await fetchRules();
 
-    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/rules");
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/rules", WITH_COOKIE);
     expect(rules.map((r) => r.id)).toEqual([1]);
   });
 
@@ -250,6 +259,7 @@ describe("alert rule requests", () => {
 
     expect(created.id).toBe(7);
     expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/rules", {
+      credentials: "include",
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(RULE_INPUT),
@@ -271,7 +281,10 @@ describe("alert rule requests", () => {
 
     await deleteRule(7);
 
-    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/rules/7", { method: "DELETE" });
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/rules/7", {
+      method: "DELETE",
+      credentials: "include",
+    });
     expect(json).not.toHaveBeenCalled();
   });
 
@@ -335,7 +348,7 @@ describe("fetchAlerts", () => {
 
     await fetchAlerts();
 
-    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/alerts");
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/alerts", WITH_COOKIE);
   });
 
   it("sends the filters and limit, escaping the host", async () => {
@@ -343,7 +356,7 @@ describe("fetchAlerts", () => {
 
     await fetchAlerts({ host: "a b&c", state: "firing", limit: 200 });
 
-    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/alerts?host=a+b%26c&state=firing&limit=200");
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/alerts?host=a+b%26c&state=firing&limit=200", WITH_COOKIE);
   });
 
   it("throws ApiError on a non-2xx status and when the API is unreachable", async () => {
@@ -352,5 +365,138 @@ describe("fetchAlerts", () => {
 
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
     await expect(fetchAlerts()).rejects.toThrow("Could not reach the ingestion API.");
+  });
+});
+
+describe("sessions (DASH-11)", () => {
+  function headers(values: Record<string, string>) {
+    return { get: (name: string) => values[name] ?? null } as unknown as Headers;
+  }
+
+  it("fetchSession reports the signed-in user", async () => {
+    const fetchMock = mockFetch({ json: async () => ({ username: "admin", expires_at: 1800000000 }) });
+
+    expect(await fetchSession()).toEqual({
+      kind: "signed-in",
+      session: { username: "admin", expires_at: 1800000000 },
+    });
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/auth/session", WITH_COOKIE);
+  });
+
+  it("fetchSession reports signed-out on a 401", async () => {
+    mockFetch({ ok: false, status: 401 });
+
+    expect(await fetchSession()).toEqual({ kind: "signed-out" });
+  });
+
+  it("fetchSession says no sign-in is needed when the API has it switched off", async () => {
+    mockFetch({ json: async () => ({ username: null, expires_at: null }) });
+
+    expect(await fetchSession()).toEqual({ kind: "not-required" });
+  });
+
+  it("fetchSession says no sign-in is needed for an API without sign-in endpoints", async () => {
+    mockFetch({ ok: false, status: 404 });
+
+    expect(await fetchSession()).toEqual({ kind: "not-required" });
+  });
+
+  it("fetchSession throws ApiError on other failures", async () => {
+    mockFetch({ ok: false, status: 503 });
+    await expect(fetchSession()).rejects.toMatchObject({ status: 503 });
+
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("network down")));
+    await expect(fetchSession()).rejects.toMatchObject({ status: 0 });
+  });
+
+  it("fetchSession's 401 does not count as an expired session", async () => {
+    mockFetch({ ok: false, status: 401 });
+    const listener = vi.fn();
+    const unsubscribe = onUnauthorized(listener);
+
+    await fetchSession();
+
+    expect(listener).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
+  it("signIn posts the credentials with the cookie and returns the session", async () => {
+    const fetchMock = mockFetch({ json: async () => ({ username: "admin", expires_at: 1800000000 }) });
+
+    expect(await signIn("admin", "pw")).toEqual({ username: "admin", expires_at: 1800000000 });
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: "pw" }),
+      credentials: "include",
+    });
+  });
+
+  it.each([
+    [401, {}, "Wrong username or password."],
+    [422, {}, "Enter a username and a password."],
+    [429, { "Retry-After": "30" }, "Too many sign-in attempts. Try again in 30 seconds."],
+    [429, { "Retry-After": "600" }, "Too many sign-in attempts. Try again in 10 minutes."],
+    [429, {}, "Too many sign-in attempts. Try again in a few minutes."],
+    [503, {}, "Sign-in isn't set up on the server. Set PULSE_ADMIN_PASSWORD_HASH for the API."],
+    [500, {}, "Sign-in failed (status 500)."],
+  ])("signIn explains a %i", async (status, values, message) => {
+    mockFetch({ ok: false, status, headers: headers(values) });
+
+    const error = await signIn("admin", "pw").catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).message).toBe(message);
+    expect((error as ApiError).status).toBe(status);
+  });
+
+  it("signIn explains an unreachable API", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("network down")));
+
+    await expect(signIn("admin", "pw")).rejects.toThrow("Could not reach the ingestion API.");
+  });
+
+  it("signOut posts to the logout endpoint with the cookie", async () => {
+    const fetchMock = mockFetch({ status: 204 });
+
+    await signOut();
+
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:8000/auth/logout", {
+      method: "POST",
+      credentials: "include",
+    });
+  });
+
+  it("signOut throws when the API can't sign out", async () => {
+    mockFetch({ ok: false, status: 500 });
+    await expect(signOut()).rejects.toBeInstanceOf(ApiError);
+
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("network down")));
+    await expect(signOut()).rejects.toMatchObject({ status: 0 });
+  });
+
+  it("a 401 from a data endpoint tells the onUnauthorized listeners, until they unsubscribe", async () => {
+    mockFetch({ ok: false, status: 401 });
+    const listener = vi.fn();
+    const unsubscribe = onUnauthorized(listener);
+
+    await expect(fetchHosts()).rejects.toMatchObject({ status: 401 });
+    await expect(fetchRules()).rejects.toMatchObject({ status: 401 });
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    unsubscribe();
+    await expect(fetchAlerts()).rejects.toMatchObject({ status: 401 });
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it("other failures don't tell the onUnauthorized listeners", async () => {
+    mockFetch({ ok: false, status: 503 });
+    const listener = vi.fn();
+    const unsubscribe = onUnauthorized(listener);
+
+    await expect(fetchHosts()).rejects.toMatchObject({ status: 503 });
+
+    expect(listener).not.toHaveBeenCalled();
+    unsubscribe();
   });
 });

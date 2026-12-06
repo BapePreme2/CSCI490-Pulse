@@ -389,6 +389,15 @@ def test_wrong_credentials_get_401_and_no_cookie(username, password, caplog):
     assert password not in caplog.text
 
 
+def test_session_endpoint_says_when_sign_in_is_off():
+    client = make_client(make_auth(password_hash=None))
+
+    response = client.get("/auth/session")
+
+    assert response.status_code == 200
+    assert response.json() == {"username": None, "expires_at": None}
+
+
 def test_sign_in_is_503_when_no_password_is_configured():
     client = make_client(make_auth(password_hash=None))
 

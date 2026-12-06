@@ -97,6 +97,20 @@ body {
   text-decoration: none;
 }
 
+/* Pushed to the right end of the header (DASH-11). */
+.app-user {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+  font-size: 0.9rem;
+  color: var(--color-muted);
+}
+
+.app-user-name strong {
+  color: var(--color-text);
+}
+
 .app-content {
   flex: 1;
   width: 100%;
@@ -863,4 +877,86 @@ h1 {
   .fleet-table td {
     padding: var(--space-2) var(--space-3);
   }
+}
+
+/* --- sign-in (DASH-11) --- */
+
+.auth-checking {
+  padding: var(--space-5);
+  text-align: center;
+}
+
+.login-page {
+  display: flex;
+  min-height: 100vh;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-5);
+}
+
+.login-form {
+  display: flex;
+  width: 100%;
+  max-width: 360px;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-6) var(--space-5);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-tile);
+}
+
+.login-form h1 {
+  margin: 0;
+  font-size: 1.35rem;
+}
+
+.login-brand {
+  color: var(--color-accent);
+}
+
+.login-notice {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  font-size: 0.9rem;
+  color: var(--color-muted);
+  background: var(--color-bg);
+  border-radius: var(--radius-sm);
+}
+
+.login-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--color-muted);
+}
+
+.login-field input {
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 1rem;
+  font-weight: 400;
+  color: var(--color-text);
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.login-field input:focus {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -1px;
+}
+
+.login-error {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--color-danger);
+}
+
+.login-submit {
+  padding: 8px 14px;
+  font-size: 1rem;
 }

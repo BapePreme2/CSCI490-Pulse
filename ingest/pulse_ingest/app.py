@@ -217,6 +217,10 @@ def create_app(
 
     @app.get("/auth/session")
     def current_session(request: Request) -> dict:
+        # With sign-in switched off there is no one to be, and nothing to
+        # sign in to: say so, so the dashboard skips its sign-in page.
+        if not auth.configured:
+            return {"username": None, "expires_at": None}
         session = auth.verify(request.cookies.get(SESSION_COOKIE))
         if session is None:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Not signed in")
