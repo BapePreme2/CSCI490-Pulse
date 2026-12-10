@@ -105,7 +105,9 @@ fi
 # Vite itself rather than through npx, whose child would outlive Ctrl-C.
 start dashboard "$ROOT/dashboard" env VITE_API_BASE_URL=http://localhost:8000 \
   ./node_modules/.bin/vite --port 5173 --strictPort
-wait_for http://127.0.0.1:5173/ "The dashboard"
+# Vite listens on whatever "localhost" resolves to first: 127.0.0.1 on Linux,
+# but ::1 (IPv6 only) on macOS, so check the name rather than an address.
+wait_for http://localhost:5173/ "The dashboard"
 
 cat <<EOF
 
