@@ -11,6 +11,7 @@ directly instead, and `scripts/demo.sh` runs everything in one terminal.
 
 - [What runs](#what-runs)
 - [Prerequisites](#prerequisites)
+  - [Starting from a new cloud server](#starting-from-a-new-cloud-server)
 - [1. Configure](#1-configure)
 - [2. Start](#2-start)
 - [3. Turn on HTTPS](#3-turn-on-https)
@@ -66,6 +67,42 @@ run-book has a
   firewall or security group too). Plain HTTP needs neither, but don't use
   it beyond a trial: the API key and the sign-in cookie cross the network
   unencrypted.
+
+### Starting from a new cloud server
+
+Any provider works. This is what Pulse's own deployment did on AWS
+([ops-09-cloud-deploy.md](ops-09-cloud-deploy.md)):
+
+1. **Create the server.** On AWS EC2: Ubuntu Server 24.04 LTS, `t3.small`
+   (2 GB of memory; 1 GB can run out while building the images), a 25 GB
+   gp3 disk, and a new key pair. In the network settings, allow SSH, HTTP,
+   and HTTPS. Note the instance's public IPv4 address.
+
+   For the SSH rule, check what the console's **My IP** choice fills in.
+   If your browser reached AWS over IPv6, it's your IPv6 address; the
+   instance has only an IPv4 address, so the rule never matches and SSH
+   times out. Use your IPv4 address, or **Anywhere**: EC2's Ubuntu images
+   accept only the key, never a password.
+2. **Give it a name.** An `A` record at your DNS provider, or a free
+   subdomain from DuckDNS (sign in, add a subdomain, and set its IP to the
+   server's). `dig +short pulse.example.com` should print the server's
+   address. Stopping and starting the instance (not rebooting it) gives it a
+   new address unless it has an Elastic IP; point the name at the new one
+   then.
+3. **Install Docker.** Log in and run:
+
+   ```bash
+   ssh -i pulse-key.pem ubuntu@pulse.example.com
+   curl -fsSL https://get.docker.com | sudo sh   # Docker Engine and the Compose plugin
+   sudo usermod -aG docker ubuntu                # only once the line above has finished
+   exit
+   ```
+
+   Log in again, since a group change applies only to new sessions, and
+   check that `docker ps` prints an empty table rather than `permission
+   denied`. Ubuntu already has `git`, `openssl`, and Python 3.12, so in
+   step 1 the `python3` way of hashing the password works without building
+   an image first.
 
 ## 1. Configure
 

@@ -19,6 +19,11 @@ alert rules against them every 10 seconds, and notifies by email and Slack.
 The dashboard shows the whole fleet, each host's live and historical data,
 the alert history, and the rule editor.
 
+**Live:** <https://pulse-cs.duckdns.org> runs this repository's Compose
+stack on an AWS EC2 server, monitoring that server and a MacBook
+(sign-in required; see
+[docs/ops-09-cloud-deploy.md](docs/ops-09-cloud-deploy.md)).
+
 See the semester plan (metrics catalog + week-by-week task breakdown) for
 the full scope and schedule.
 
@@ -47,7 +52,7 @@ docker compose up -d --build
 
 - **Collects** 23 host metrics (per core, per disk, per interface) with a
   lightweight Python agent that buffers and retries through API
-  outages, and runs under systemd or in Docker.
+  outages, and runs under systemd, launchd on macOS, or in Docker.
 - **Ingests** batches over an API-key-authenticated HTTP API, validated and
   written in one transaction, idempotently, so retried batches are stored
   once. Samples are kept for a set number of days (7 by default) and
@@ -73,14 +78,15 @@ docker compose up -d --build
 | --- | --- |
 | [docs/architecture.md](docs/architecture.md) | How the parts fit together: diagrams of the system, the data flows, the alert state machine, and the data model; design decisions; security model; known limits |
 | [docs/setup.md](docs/setup.md) | From a fresh clone to a running stack, step by step, plus every configuration setting |
-| [docs/deploy.md](docs/deploy.md) | Running the server side on one machine with Docker Compose: configuration, HTTPS, agents, upgrades, backups |
+| [docs/deploy.md](docs/deploy.md) | Running the server side on one machine with Docker Compose, starting from a new cloud server: configuration, HTTPS, agents, upgrades, backups |
 | [docs/runbook.md](docs/runbook.md) | Operating it: starting and stopping, health checks, routine tasks, backups, and fixing problems |
 | [agent/README.md](agent/README.md) | Developing the agent: collectors, delivery, labeling |
-| [agent/DEPLOY.md](agent/DEPLOY.md) | Installing the agent on a real server as a systemd service, or in Docker |
+| [agent/DEPLOY.md](agent/DEPLOY.md) | Installing the agent on a real server as a systemd service, on a Mac as a launchd agent, or in Docker |
 | [ingest/README.md](ingest/README.md) | The API in detail: every endpoint, the schema, rule evaluation, alerts, anomaly detection, notifications |
 | [dashboard/README.md](dashboard/README.md) | The dashboard's structure and pages |
 | [docs/ops-03-stability-run.md](docs/ops-03-stability-run.md) | Running the MVP against a four-host test fleet with injected faults: what broke and how it was fixed |
 | [docs/ops-06-load-test.md](docs/ops-06-load-test.md) | Load-testing the API with up to 2,000 simulated hosts and 20 million stored samples: what slowed down, what changed, and what limits it now |
+| [docs/ops-09-cloud-deploy.md](docs/ops-09-cloud-deploy.md) | The live deployment on AWS: where it runs, how it was set up, what it measured, and what following the docs on a fresh server turned up |
 
 ## Layout
 
@@ -163,3 +169,11 @@ clock-skew case, and each error message it quotes.
 | Task | File(s) |
 | --- | --- |
 | OPS-06 load test and tuning for fleet-scale writes | `scripts/load-test.sh`, `ingest/pulse_ingest/loadtest.py`, `docs/ops-06-load-test.md` (results); the fixes are mapped in `ingest/README.md` and `agent/README.md` |
+
+## Task mapping (Week 16)
+
+| Task | File(s) |
+| --- | --- |
+| OPS-09 cloud server, DNS, and HTTPS | The Compose stack, unchanged, on AWS EC2 at <https://pulse-cs.duckdns.org>; `docs/deploy.md` ("Starting from a new cloud server"); `docs/ops-09-cloud-deploy.md` (the record) |
+| OPS-10 agents on the cloud server and a MacBook | `agent/DEPLOY.md` (the `python3-venv` prerequisite, installing from a checkout, "On macOS: a launchd agent"); `scripts/demo.sh` (the macOS fix it turned up) |
+| OPS-11 deployment write-up | `docs/ops-09-cloud-deploy.md`, `README.md` |
